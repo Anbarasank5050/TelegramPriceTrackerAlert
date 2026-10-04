@@ -1,14 +1,6 @@
 [
   {
     "id": 1,
-    "url": "https://www.flipkart.com/boat-lunar-discovery-emergency-sos-1-39-3-53cm-hd-display-bt-calling-smartwatch/p/itm49ddaa9294db0",
-    "platform": "Flipkart",
-    "title": "boAt Lunar Discovery Emergency SOS, 1.39\" (3.53cm) HD Display & B",
-    "last_price": 1599.0,
-    "target_price": 1000.0
-  },
-  {
-    "id": 2,
     "url": "https://dl.flipkart.com/s/IYo0i5NNNN",
     "platform": "Flipkart",
     "title": "Samsung Galaxy Watch7 44mm LTE (Green Strap, 44)",
@@ -16,7 +8,7 @@
     "target_price": 15500.0
   },
   {
-    "id": 3,
+    "id": 2,
     "url": "https://amzn.in/d/0iVxseVW",
     "platform": "Amazon",
     "title": "Sahara Seats Compatible With Highness CB 350 Adjustable Back Rest",
@@ -24,7 +16,7 @@
     "target_price": 1120.0
   },
   {
-    "id": 4,
+    "id": 3,
     "url": "https://dl.flipkart.com/s/IiXsWRNNNN",
     "platform": "Flipkart",
     "title": "IQOO Z11 lite 5G (Midnight Blue, 128 GB) (6 GB RAM)",
