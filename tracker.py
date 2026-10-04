@@ -116,15 +116,43 @@ def scrape_flipkart(page, url):
             if match:
                 price = float(match.group(1))
 
-        # --- BANK OFFERS EXTRACTION (Flipkart) ---
-        offer_locators = page.locator("li._16e7Wv, div.X5uKjm, span.row._2pd1vg, div._27r9r0")
-        count = offer_locators.count()
-        for i in range(min(count, 5)):
-            txt = offer_locators.nth(i).inner_text().strip()
-            # Clean up Flipkart extra badges
-            clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").replace("View Plans", "").strip()
-            if clean_txt and clean_txt not in offers and len(clean_txt) > 8:
-                offers.append(clean_txt)
+        # --- RESILIENT FLIPKART BANK OFFERS EXTRACTION ---
+        # 1. Structural approach: Find the "Available offers" section container
+        avail_section = page.locator("div:has-text('Available offers')").last
+        if avail_section.count() > 0:
+            offer_items = avail_section.locator("span:has-text('Bank Offer'), span:has-text('Special Price'), li:has-text('Bank Offer'), span.row")
+            for i in range(min(offer_items.count(), 6)):
+                txt = offer_items.nth(i).inner_text().strip()
+                clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").replace("View Plans", "").strip()
+                if clean_txt and clean_txt not in offers and len(clean_txt) > 12:
+                    offers.append(clean_txt)
+
+        # 2. Selector fallback across modern Flipkart layout variants
+        if not offers:
+            fallback_selectors = [
+                "div._27r9r0", 
+                "li._16e7Wv", 
+                "span.row._2pd1vg", 
+                "div.X5uKjm", 
+                "div._3j4Zjp",
+                "div.m6UANQ"
+            ]
+            for sel in fallback_selectors:
+                elements = page.locator(sel)
+                for i in range(min(elements.count(), 4)):
+                    txt = elements.nth(i).inner_text().strip()
+                    clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").strip()
+                    if clean_txt and clean_txt not in offers and len(clean_txt) > 12:
+                        offers.append(clean_txt)
+
+        # 3. Regex fallback on raw HTML if elements were obfuscated
+        if not offers:
+            content = page.content()
+            bank_matches = re.findall(r'(Bank Offer[^\<\>]+?(?:Cashback|Discount|off|Off)[^\<\>]+)', content)
+            for bm in bank_matches[:3]:
+                clean_bm = re.sub(r"\s+", " ", bm).replace("T&C", "").strip()
+                if clean_bm not in offers and len(clean_bm) < 120:
+                    offers.append(clean_bm)
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
