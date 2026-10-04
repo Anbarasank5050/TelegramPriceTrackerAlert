@@ -67,6 +67,15 @@ def resolve_url(url: str) -> str:
     except Exception:
         return url
 
+def clean_flipkart_url(url: str) -> str:
+    """Retains critical product SKU identifier (?pid=...) while discarding tracking noise."""
+    resolved = resolve_url(url)
+    pid_match = re.search(r'[?&](pid=[A-Za-z0-9]+)', resolved)
+    base = resolved.split("?")[0]
+    if pid_match:
+        return f"{base}?{pid_match.group(1)}"
+    return base
+
 def extract_asin(url: str) -> str:
     match = re.search(r"/(?:dp|gp/product|d)/([A-Z0-9]{10})", url)
     if match:
@@ -74,20 +83,51 @@ def extract_asin(url: str) -> str:
     match = re.search(r"[?&]asin=([A-Z0-9]{10})", url)
     return match.group(1) if match else None
 
+def clean_and_deduplicate_offers(raw_offers):
+    """Filters out junk/ads and removes partial, truncated duplicate lines."""
+    blacklist = [
+        "partner offers", "get gst invoice", "sign up for free", 
+        "best value for you", "view plans", "terms & conditions",
+        "terms and conditions", "credit card • cashback", "instant loan",
+        "bank offers", "emi offers", "apply for card"
+    ]
+    
+    cleaned_pool = []
+    for off in raw_offers:
+        c = re.sub(r'[\s.…]+$', '', str(off)).strip()
+        c = re.sub(r'\s+', ' ', c)
+        lower_c = c.lower()
+        if any(bad in lower_c for bad in blacklist):
+            continue
+        if len(c) > 10:
+            cleaned_pool.append(c)
+
+    # Substring deduplication: if item A is a prefix/substring of item B, keep only B
+    final_offers = []
+    for item in cleaned_pool:
+        is_sub = False
+        for other in cleaned_pool:
+            if item != other and item.lower() in other.lower():
+                is_sub = True
+                break
+        if not is_sub and item not in final_offers:
+            final_offers.append(item)
+
+    return final_offers
+
 def scrape_flipkart(page, url):
     title = "Flipkart Product"
     price = 0.0
     offers = []
     in_stock = True
 
-    resolved_url = resolve_url(url)
-    clean_url = resolved_url.split("?")[0] if "?" in resolved_url else resolved_url
+    clean_url = clean_flipkart_url(url)
 
     try:
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3500)
 
-        # 1. Close login popup
+        # 1. Close login dialog
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -103,12 +143,14 @@ def scrape_flipkart(page, url):
                 title = elem.inner_text().strip()
                 break
 
-        # 3. Base Selling Price (Avoids conditional "WOW Deal" exchange pricing)
+        # 3. Extract Real Listing Price (Prioritize primary bold price tags)
         for p_sel in [
             "div.Nx9bqj.CxhGGd",
-            "div._30jeq3._16Jk6d",
             "div.Nx9bqj",
-            "div._30jeq3"
+            "div._30jeq3._16Jk6d",
+            "div._30jeq3",
+            "div.hl05eU div.Nx9bqj",
+            "div.CxhGGd"
         ]:
             elem = page.locator(p_sel).first
             if elem.count() > 0:
@@ -122,6 +164,11 @@ def scrape_flipkart(page, url):
             if m:
                 price = float(m.group(1))
 
+        if price == 0.0:
+            m_bn = re.search(r'Buy now\s+at\s+₹([0-9,]+)', page.locator("body").inner_text(), re.I)
+            if m_bn:
+                price = clean_price(m_bn.group(1))
+
         # 4. Out of Stock Detection
         notify_btn = page.locator("button:has-text('Notify Me'), div:has-text('Notify Me')")
         body_text = page.locator("body").inner_text()
@@ -130,75 +177,43 @@ def scrape_flipkart(page, url):
         elif "Currently Out of Stock" in body_text or "Sold Out" in body_text:
             in_stock = False
 
-        # 5. Comprehensive Flipkart Bank & EMI Offers Extraction
-        # --- PART A: Bank Offers Cards (Axis, ICICI, SBI, etc.) ---
+        # 5. BANK OFFERS EXTRACTION (Standard Cards)
         if "Bank offers" in body_text:
             after_bank = body_text.split("Bank offers", 1)[1]
-            delims = ["EMI offers", "Instant loan offers", "Apply for Card", "Exchange offer", "Specifications"]
-            min_idx = len(after_bank)
-            for d in delims:
-                idx = after_bank.find(d)
-                if idx != -1 and idx < min_idx:
-                    min_idx = idx
-            bank_chunk = after_bank[:min_idx]
-            clean_bank_chunk = re.sub(r'\s+', ' ', bank_chunk).replace("Apply", "").replace("Best value for you", "").replace(">", "")
-            
-            # Match all cards e.g. "₹1,500 off Axis Credit Card", "₹1,750 off ICICI Credit Card"
-            bank_matches = re.findall(
-                r'(₹[0-9,]+\s*off\s+[A-Za-z0-9 ]+?\s*(?:Credit|Debit)?\s*Card)',
-                clean_bank_chunk,
-                re.IGNORECASE
-            )
+            for stop in ["EMI offers", "Instant loan offers", "Apply for Card", "Exchange offer", "Specifications"]:
+                if stop in after_bank:
+                    after_bank = after_bank.split(stop, 1)[0]
+            clean_bank = re.sub(r'\s+', ' ', after_bank).replace("Apply", "").replace("Best value for you", "").replace(">", "")
+            bank_matches = re.findall(r'(₹[0-9,]+\s*off\s+[A-Za-z0-9 ]+?\s*(?:Credit|Debit)?\s*Card)', clean_bank, re.IGNORECASE)
             for bm in bank_matches:
                 clean_bm = re.sub(r'\s+', ' ', bm).strip()
-                if clean_bm not in offers and len(clean_bm) > 10:
+                if clean_bm not in offers:
                     offers.append(clean_bm)
 
-        # --- PART B: EMI Offers Cards ---
+        # 6. EMI OFFERS EXTRACTION (Captures the circled ₹4,000 off cards)
         if "EMI offers" in body_text:
             after_emi = body_text.split("EMI offers", 1)[1]
-            delims = ["Instant loan offers", "Apply for Card", "Exchange offer", "Specifications", "Ratings & Reviews"]
-            min_idx = len(after_emi)
-            for d in delims:
-                idx = after_emi.find(d)
-                if idx != -1 and idx < min_idx:
-                    min_idx = idx
-            emi_chunk = after_emi[:min_idx]
-            clean_emi_chunk = re.sub(r'\s+', ' ', emi_chunk).replace("Apply", "").replace("Best value for you", "").replace(">", "")
-
-            # Match patterns like: "₹4,928/m (3 mont... ICICI Bank Credit Card • ₹1,600 off"
-            emi_matches = re.findall(
-                r'(₹[0-9,]+/m[^\>•]+?(?:Credit Card|Debit Card|Bank)[^\>•]+?[•-]?\s*(?:₹[0-9,]+\s*off|No Cost EMI))',
-                clean_emi_chunk,
+            for stop in ["Instant loan", "Apply for Card", "Exchange offer", "Specifications", "Ratings"]:
+                if stop in after_emi:
+                    after_emi = after_emi.split(stop, 1)[0]
+            clean_emi = re.sub(r'\s+', ' ', after_emi)
+            
+            # Parses: (₹6,485/m) ... (ICICI Bank) ... (₹4,000 off)
+            emi_cards = re.findall(
+                r'(₹[0-9,]+/m)[^A-Za-z0-9]*(?:Apply)?\s*([A-Za-z0-9 ]+?Bank)[^₹•]*?(?:Card)?[^₹•]*?[•\-]?\s*(₹[0-9,]+\s*off)',
+                clean_emi,
                 re.IGNORECASE
             )
-            for em in emi_matches:
-                clean_em = re.sub(r'\s+', ' ', em).strip()
-                # Clean up ugly ellipsis e.g. "(3 mont..." -> "(3 months)"
-                clean_em = re.sub(r'\((\d+)\s*mont[^\)]*\)', r'(\1m)', clean_em)
-                if clean_em not in offers and len(clean_em) > 12:
-                    offers.append(f"EMI: {clean_em}")
-
-        # --- PART C: Fallback to Classic Flipkart Bullet Offers ---
-        if not offers:
-            bullet_items = page.locator("li._16e7Wv, div._27r9r0, span.row._2pd1vg")
-            for i in range(min(bullet_items.count(), 5)):
-                txt = bullet_items.nth(i).inner_text().strip()
-                clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").replace("View Plans", "").strip()
-                if "bank offer" in clean_txt.lower() or "off" in clean_txt.lower():
-                    if clean_txt not in offers and len(clean_txt) > 15:
-                        offers.append(clean_txt)
+            for emi_rate, bank_name, discount in emi_cards:
+                bank_clean = bank_name.strip()
+                item_str = f"EMI: {discount.strip()} on {bank_clean} Credit Card ({emi_rate.strip()})"
+                offers.append(item_str)
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
 
-    # Exclude dummy section titles
-    cleaned_final_offers = [
-        o for o in offers 
-        if o.lower() not in ["bank offers", "credit card • cashback", "emi offers", "instant loan offers"]
-    ]
-
-    return title, price, cleaned_final_offers, in_stock, clean_url
+    filtered_offers = clean_and_deduplicate_offers(offers)
+    return title, price, filtered_offers, in_stock, clean_url
 
 def scrape_amazon(page, url):
     title = "Amazon Product"
@@ -227,7 +242,6 @@ def scrape_amazon(page, url):
 
         html = page.content()
 
-        # Handle CAPTCHA via mobile endpoint
         if "api-services-support@amazon.com" in html or "validateCaptcha" in html or "Robot Check" in page.title():
             mobile_url = f"https://www.amazon.in/gp/aw/d/{asin}" if asin else target_url
             page.goto(mobile_url, wait_until="domcontentloaded", timeout=45000)
@@ -243,7 +257,7 @@ def scrape_amazon(page, url):
                     title = t
                     break
 
-        # In-Stock Check
+        # Stock check
         body_text = page.locator("body").inner_text()
         if "Currently unavailable" in body_text or "We don't know when or if this item will be back in stock" in body_text:
             in_stock = False
@@ -289,7 +303,7 @@ def scrape_amazon(page, url):
         offer_selectors = ["#itembox-InstantBankDiscount", ".offers-items", "#sopp_feature_div", "#cardOffer_feature_div"]
         for sel in offer_selectors:
             items = page.locator(sel)
-            for i in range(min(items.count(), 3)):
+            for i in range(min(items.count(), 4)):
                 txt = items.nth(i).inner_text().strip()
                 lines = [re.sub(r"\s+", " ", l).strip() for l in txt.split("\n") if len(l.strip()) > 10]
                 for l in lines:
@@ -299,7 +313,8 @@ def scrape_amazon(page, url):
     except Exception as e:
         print(f"Scrape error (Amazon): {e}")
 
-    return title, price, offers, in_stock, target_url
+    filtered_offers = clean_and_deduplicate_offers(offers)
+    return title, price, filtered_offers, in_stock, target_url
 
 def scrape_item(page, url):
     if "flipkart.com" in url or "dl.flipkart.com" in url or "fkrt.it" in url:
@@ -312,7 +327,6 @@ def scrape_item(page, url):
 def format_offers_block(offers):
     if not offers:
         return ""
-    # Display up to 6 offers to capture both direct bank discounts and EMI deals
     lines = ["\n💳 *Bank & EMI Offers:*"]
     for off in offers[:6]:
         clean_off = escape_markdown(off.strip()[:100])
@@ -513,7 +527,7 @@ def check_routine_price_drops(page, products):
         was_in_stock = item.get("in_stock", True)
         offers_msg = format_offers_block(offers)
 
-        # 1. Back in stock alert
+        # 1. Back in stock
         if not was_in_stock and in_stock:
             alerts_triggered += 1
             send_telegram(
