@@ -80,11 +80,14 @@ def scrape_flipkart(page, url):
     title = "Flipkart Product"
     price = 0.0
     offers = []
-    clean_url = url.split("?")[0] if "?" in url else url
+    
+    # 1. Resolve short links (e.g. dl.flipkart.com or fkrt.it)
+    resolved_url = resolve_url(url)
+    clean_url = resolved_url.split("?")[0] if "?" in resolved_url else resolved_url
 
     try:
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3000)
+        page.wait_for_timeout(2500)
 
         # Close login dialog if present
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
@@ -94,6 +97,10 @@ def scrape_flipkart(page, url):
                     break
                 except Exception:
                     pass
+
+        # Scroll down slightly to trigger lazy-load scripts for offers and reviews
+        page.mouse.wheel(0, 400)
+        page.wait_for_timeout(2000)
 
         # Title
         for t_sel in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
@@ -116,43 +123,51 @@ def scrape_flipkart(page, url):
             if match:
                 price = float(match.group(1))
 
-        # --- RESILIENT FLIPKART BANK OFFERS EXTRACTION ---
-        # 1. Structural approach: Find the "Available offers" section container
-        avail_section = page.locator("div:has-text('Available offers')").last
-        if avail_section.count() > 0:
-            offer_items = avail_section.locator("span:has-text('Bank Offer'), span:has-text('Special Price'), li:has-text('Bank Offer'), span.row")
-            for i in range(min(offer_items.count(), 6)):
-                txt = offer_items.nth(i).inner_text().strip()
-                clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").replace("View Plans", "").strip()
-                if clean_txt and clean_txt not in offers and len(clean_txt) > 12:
-                    offers.append(clean_txt)
-
-        # 2. Selector fallback across modern Flipkart layout variants
-        if not offers:
-            fallback_selectors = [
-                "div._27r9r0", 
-                "li._16e7Wv", 
-                "span.row._2pd1vg", 
-                "div.X5uKjm", 
-                "div._3j4Zjp",
-                "div.m6UANQ"
-            ]
-            for sel in fallback_selectors:
-                elements = page.locator(sel)
-                for i in range(min(elements.count(), 4)):
-                    txt = elements.nth(i).inner_text().strip()
-                    clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").strip()
-                    if clean_txt and clean_txt not in offers and len(clean_txt) > 12:
-                        offers.append(clean_txt)
-
-        # 3. Regex fallback on raw HTML if elements were obfuscated
-        if not offers:
+        # --- FLIPKART BANK OFFERS EXTRACTION ---
+        # Strategy A: Extract directly from Flipkart's embedded JSON State (Most reliable)
+        try:
             content = page.content()
-            bank_matches = re.findall(r'(Bank Offer[^\<\>]+?(?:Cashback|Discount|off|Off)[^\<\>]+)', content)
-            for bm in bank_matches[:3]:
-                clean_bm = re.sub(r"\s+", " ", bm).replace("T&C", "").strip()
-                if clean_bm not in offers and len(clean_bm) < 120:
-                    offers.append(clean_bm)
+            # Match Flipkart's internal offer descriptions
+            raw_offers = re.findall(r'"title":\s*"(Bank Offer[^"]+?)"', content)
+            if not raw_offers:
+                raw_offers = re.findall(r'"(Bank Offer[^"]+?(?:Cashback|Discount|off|Off)[^"]+?)"', content)
+            
+            for ro in raw_offers:
+                clean_o = re.sub(r"\\u0026", "&", ro)
+                clean_o = re.sub(r"\s+", " ", clean_o).replace("T&C", "").strip()
+                if clean_o and clean_o not in offers and len(clean_o) > 10:
+                    offers.append(clean_o)
+                if len(offers) >= 3:
+                    break
+        except Exception as e:
+            print(f"JSON offer parsing error: {e}")
+
+        # Strategy B: DOM Locators (Desktop & Mobile)
+        if not offers:
+            dom_selectors = [
+                "div:has-text('Bank Offer')",
+                "li:has-text('Bank Offer')",
+                "span:has-text('Bank Offer')",
+                "li._16e7Wv",
+                "div.X5uKjm",
+                "span.row._2pd1vg"
+            ]
+            for sel in dom_selectors:
+                items = page.locator(sel)
+                count = items.count()
+                for i in range(min(count, 5)):
+                    txt = items.nth(i).inner_text().strip()
+                    # Filter down to the exact bank offer sentence
+                    lines = txt.split("\n")
+                    for l in lines:
+                        if "Bank Offer" in l:
+                            c = re.sub(r"\s+", " ", l).replace("T&C", "").replace("View Plans", "").strip()
+                            if c and c not in offers and len(c) > 12:
+                                offers.append(c)
+                    if len(offers) >= 3:
+                        break
+                if offers:
+                    break
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
