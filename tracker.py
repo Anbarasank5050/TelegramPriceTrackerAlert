@@ -10,6 +10,7 @@ CHAT_ID = str(RAW_CHAT_ID).strip().replace('"', '').replace("'", "")
 DB_FILE = "products.json"
 
 def escape_markdown(text: str) -> str:
+    """Escapes markdown characters to prevent formatting errors in Telegram."""
     escape_chars = r"_*`[]()"
     return re.sub(r"([%s])" % re.escape(escape_chars), r"\\\1", str(text))
 
@@ -68,7 +69,7 @@ def resolve_url(url: str) -> str:
         return url
 
 def clean_flipkart_url(url: str) -> str:
-    """Follows short links only without stripping pid and lid listing parameters."""
+    """Preserves essential variant parameters like pid and lid while dropping analytics noise."""
     if "dl.flipkart.com" in url or "fkrt.it" in url:
         return resolve_url(url)
     return url
@@ -122,7 +123,7 @@ def scrape_flipkart(page, url):
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(2500)
 
-        # 1. Close login popup if present
+        # 1. Dismiss initial popups
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -131,18 +132,18 @@ def scrape_flipkart(page, url):
                 except Exception:
                     pass
 
-        # 2. Scroll to hydrate the price and offers containers
+        # 2. Scroll to load lazy UI elements
         page.mouse.wheel(0, 500)
         page.wait_for_timeout(2000)
 
-        # 3. Extract Title
+        # 3. Product Title
         for t_sel in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
             elem = page.locator(t_sel).first
             if elem.count() > 0 and elem.inner_text().strip():
                 title = elem.inner_text().strip()
                 break
 
-        # 4. Extract Real Base Price
+        # 4. Product Selling Price
         for p_sel in [
             "div.Nx9bqj.CxhGGd",
             "div.Nx9bqj",
@@ -160,7 +161,6 @@ def scrape_flipkart(page, url):
 
         body_text = page.locator("body").inner_text()
 
-        # Fallback to Buy Now button or JSON-LD if price selector missed
         if price == 0.0:
             m_bn = re.search(r'Buy now\s*(?:at)?\s*₹\s*([0-9,]+)', body_text, re.IGNORECASE)
             if m_bn:
@@ -178,7 +178,7 @@ def scrape_flipkart(page, url):
         elif "Currently Out of Stock" in body_text or "Sold Out" in body_text:
             in_stock = False
 
-        # 6. DYNAMIC EMI OFFERS (Captures ₹4,000 / ₹1,600 off cards)
+        # 6. EMI Offers (Dynamic rate + bank + discount parsing)
         if "EMI offers" in body_text:
             emi_section = body_text.split("EMI offers", 1)[1]
             for stop in ["Instant loan", "Apply for Card", "Exchange offer", "Specifications", "Ratings"]:
@@ -186,7 +186,6 @@ def scrape_flipkart(page, url):
                     emi_section = emi_section.split(stop, 1)[0]
             clean_emi = re.sub(r'\s+', ' ', emi_section)
 
-            # Robust pattern handling the tenure string "(3 mont... Apply"
             emi_matches = re.findall(
                 r'(₹\s*[0-9,]+\s*/m)[\s\S]{1,60}?([A-Za-z0-9 ]+?Bank)[\s\S]{1,60}?(₹\s*[0-9,]+\s*off)',
                 clean_emi,
@@ -196,11 +195,9 @@ def scrape_flipkart(page, url):
                 clean_rate = rate.replace(" ", "")
                 clean_off = off.strip()
                 clean_bank = bank.replace("Apply", "").strip()
-                emi_str = f"EMI: {clean_off} on {clean_bank} Credit Card ({clean_rate})"
-                if emi_str not in offers:
-                    offers.append(emi_str)
+                offers.append(f"EMI: {clean_off} on {clean_bank} ({clean_rate})")
 
-        # 7. REGULAR BANK OFFERS
+        # 7. Standard Bank Card Offers
         if "Bank offers" in body_text:
             bank_section = body_text.split("Bank offers", 1)[1]
             for stop in ["EMI offers", "Instant loan", "Apply for Card", "Exchange offer", "Specifications"]:
@@ -219,9 +216,7 @@ def scrape_flipkart(page, url):
                     clean_o += " off"
                 clean_b = bank.strip()
                 if len(clean_b) > 2 and clean_b.lower() not in ["upi", "bank"]:
-                    b_str = f"{clean_o} on {clean_b}"
-                    if b_str not in offers:
-                        offers.append(b_str)
+                    offers.append(f"{clean_o} on {clean_b}")
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
@@ -271,7 +266,7 @@ def scrape_amazon(page, url):
                     title = t
                     break
 
-        # Stock check
+        # Stock Check
         body_text = page.locator("body").inner_text()
         if "Currently unavailable" in body_text or "We don't know when or if this item will be back in stock" in body_text:
             in_stock = False
@@ -313,7 +308,7 @@ def scrape_amazon(page, url):
                         price = val
                         break
 
-        # Bank Offers
+        # Offers
         offer_selectors = ["#itembox-InstantBankDiscount", ".offers-items", "#sopp_feature_div", "#cardOffer_feature_div"]
         for sel in offer_selectors:
             items = page.locator(sel)
@@ -339,21 +334,37 @@ def scrape_item(page, url):
         return "Amazon", title, price, offers, in_stock, final_url
 
 def format_offers_block(offers):
+    """Picks top 1 bank offer and top 1 EMI offer to keep alerts concise."""
     if not offers:
         return ""
-    # Separate EMI and standard card offers so EMI is never drowned out
-    emi_offers = [o for o in offers if o.startswith("EMI:")]
-    bank_offers = [o for o in offers if not o.startswith("EMI:")]
+    
+    bank_pick = None
+    emi_pick = None
 
-    selected = emi_offers[:3] + bank_offers[:3]
-    if not selected:
-        selected = offers[:5]
+    for off in offers:
+        lower = off.lower()
+        if off.startswith("EMI:") or "/m" in lower:
+            if not emi_pick:
+                emi_pick = off
+        else:
+            if not bank_pick and not any(k in lower for k in ["upi", "bhim", "gst", "partner"]):
+                bank_pick = off
 
-    lines = ["\n💳 *Bank & EMI Offers:*"]
-    for off in selected:
-        clean_off = escape_markdown(off.strip()[:100])
-        lines.append(f"   • {clean_off}")
-    return "\n".join(lines)
+    if not bank_pick and offers:
+        for off in offers:
+            if not off.startswith("EMI:"):
+                bank_pick = off
+                break
+
+    lines = []
+    if bank_pick:
+        clean_b = escape_markdown(bank_pick[:60].strip())
+        lines.append(f"   💳 *Bank:* {clean_b}")
+    if emi_pick:
+        clean_e = escape_markdown(emi_pick[:60].strip())
+        lines.append(f"   💳 *EMI:* {clean_e}")
+
+    return "\n" + "\n".join(lines) if lines else ""
 
 def get_incoming_command():
     event_path = os.getenv("GITHUB_EVENT_PATH")
@@ -394,7 +405,7 @@ def process_command(page, products):
             "id": len(products) + 1,
             "url": resolved_url,
             "platform": platform,
-            "title": title[:65],
+            "title": title[:55],
             "last_price": price,
             "target_price": target_p,
             "in_stock": in_stock
@@ -403,25 +414,23 @@ def process_command(page, products):
         clean_title = escape_markdown(new_item['title'])
 
         stock_badge = "🟢 In Stock" if in_stock else "🔴 Out of Stock"
-
-        if not in_stock:
-            buy_advice = "\n\n⚠️ *Currently Out of Stock*: We will notify you when stock returns!"
-        elif 0 < price <= target_p:
-            buy_advice = "\n\n🟢 *BUY RECOMMENDATION*: Price is already below your alert target!"
-        else:
-            diff = price - target_p if price > 0 else 0
-            buy_advice = f"\n\n⏳ *Tracking Active*: Currently ₹{diff:,.0f} above target."
-
         price_str = f"₹{price:,.0f}" if price > 0 else "Unavailable"
         offers_msg = format_offers_block(offers)
+
+        if not in_stock:
+            buy_advice = "\n\n⚠️ *Currently Out of Stock*: Monitoring for restock!"
+        elif 0 < price <= target_p:
+            buy_advice = "\n\n🟢 *BUY NOW*: Price is below your target!"
+        else:
+            diff = price - target_p if price > 0 else 0
+            buy_advice = f"\n\n⏳ *Active*: Currently +₹{diff:,.0f} above target."
 
         send_telegram(
             f"✅ *Added to Watchlist!*\n\n"
             f"📦 *Product:* {clean_title}\n"
-            f"📊 *Availability:* {stock_badge}\n"
-            f"🏷 *Current Price:* {price_str}\n"
-            f"🎯 *Target Price:* ₹{target_p:,.0f}\n"
-            f"🏬 *Platform:* {platform}"
+            f"📊 *Status:* {stock_badge}\n"
+            f"💰 *Price:* {price_str} (Target: ₹{target_p:,.0f})\n"
+            f"🏬 *Store:* {platform}"
             f"{offers_msg}"
             f"{buy_advice}"
         )
@@ -431,7 +440,7 @@ def process_command(page, products):
         if not products:
             send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
         else:
-            lines = ["📋 *Current Watchlist Items:*"]
+            lines = ["📋 *Watchlist Overview:*"]
             for i, p in enumerate(products, 1):
                 p["id"] = i
                 safe_title = escape_markdown(p['title'])
@@ -439,10 +448,10 @@ def process_command(page, products):
                 p_display = f"₹{p['last_price']:,.0f}" if p['last_price'] > 0 else "Unavailable"
                 lines.append(
                     f"{stock_icon} *{i}. [{p['platform']}]* {safe_title}\n"
-                    f"   • Last Price: {p_display} | Target: ₹{p['target_price']:,.0f}\n"
-                    f"   • [View Product]({p['url']})"
+                    f"   • Price: {p_display} | Target: ₹{p['target_price']:,.0f}\n"
+                    f"   • [Open Link]({p['url']})"
                 )
-            lines.append("\n_Send `/status` for live price updates & bank deals._")
+            lines.append("\n_Send `/status` for live prices & best card deals._")
             send_telegram("\n\n".join(lines))
         return products, False, True
 
@@ -451,15 +460,15 @@ def process_command(page, products):
             send_telegram("📋 Watchlist is empty. Add a product first using `/add`.")
             return products, False, True
 
-        send_telegram("🔄 *Checking live prices, stock & all bank offers...*")
-        lines = ["📊 *Live Watchlist Status & Bank Deals:*\n"]
+        send_telegram("🔄 *Checking live prices & best offers...*")
+        lines = [f"📊 *Watchlist Status ({len(products)} items):*\n"]
         db_modified = False
 
         for i, item in enumerate(products, 1):
             platform, title, current_price, offers, in_stock, _ = scrape_item(page, item["url"])
             prev_price = item.get("last_price", 0.0)
             target = item.get("target_price", 0.0)
-            clean_title = escape_markdown(title[:55])
+            clean_title = escape_markdown(title[:45])
 
             if current_price > 0 and current_price != prev_price:
                 item["last_price"] = current_price
@@ -467,30 +476,23 @@ def process_command(page, products):
 
             item["in_stock"] = in_stock
 
-            stock_text = "🟢 In Stock" if in_stock else "🔴 Out of Stock (Notify Me active)"
-            price_display = f"₹{current_price:,.0f}" if current_price > 0 else "Unavailable"
-            prev_display = f"₹{prev_price:,.0f}" if prev_price > 0 else "N/A"
+            icon = "🔴" if not in_stock else ("🟢" if 0 < current_price <= target else "⚪")
 
-            if not in_stock:
-                rec_box = "⚠️ *Status: OUT OF STOCK* (Will alert when available)"
-            elif 0 < current_price <= target:
-                rec_box = "🟢 *BUY RECOMMENDATION*: Price is BELOW your target!"
-            elif current_price > target:
-                rec_box = f"⏳ Above target by ₹{abs(current_price - target):,.0f}"
+            if current_price > 0:
+                diff = current_price - target
+                diff_str = f" | +₹{diff:,.0f}" if diff > 0 else " | 🎯 *BELOW TARGET!*"
+                price_line = f"₹{current_price:,.0f} (Target: ₹{target:,.0f}{diff_str})"
             else:
-                rec_box = "⚠️ Status: Price Unavailable"
+                price_line = "Price Unavailable"
 
+            stock_tag = " • *Out of Stock*" if not in_stock else ""
             offers_str = format_offers_block(offers)
 
             entry = (
-                f"*{i}. [{platform}]* {clean_title}\n"
-                f"   • Availability: {stock_text}\n"
-                f"   • Current Price: *{price_display}*\n"
-                f"   • Previous Price: {prev_display}\n"
-                f"   • Target Price: ₹{target:,.0f}\n"
-                f"   • {rec_box}"
+                f"{icon} *{i}. [{platform}]* {clean_title}\n"
+                f"   💰 {price_line}{stock_tag}"
                 f"{offers_str}\n"
-                f"   • [Open Deal]({item['url']})"
+                f"   👉 [View Product]({item['url']})"
             )
             lines.append(entry)
 
@@ -514,20 +516,20 @@ def process_command(page, products):
                 for idx, p in enumerate(products, 1):
                     p["id"] = idx
                 safe_title = escape_markdown(removed['title'])
-                send_telegram(f"🗑 Removed *{safe_title}* from alert list.")
+                send_telegram(f"🗑 Removed *{safe_title}*.")
                 return products, True, True
             else:
-                send_telegram(f"❌ Item number {target_num} not found. Send `/list` to view your items.")
+                send_telegram(f"❌ Item number {target_num} not found. Check `/list`.")
         except ValueError:
             send_telegram("❌ Please provide a valid number. Example: `/remove 1`")
         return products, False, True
 
     elif cmd in ["/help", "/start"]:
         send_telegram(
-            "🤖 *Deal Tracker Bot Commands:*\n\n"
+            "🤖 *Deal Tracker Commands:*\n\n"
             "• `/add <url> <target>` - Track a product\n"
-            "• `/status` - Live check prices + bank offers\n"
-            "• `/list` - View watchlist\n"
+            "• `/status` - Live check prices + top offers\n"
+            "• `/list` - View tracked items\n"
             "• `/remove <num>` - Delete an item\n\n"
             "_Automated checks run every 4 hours._"
         )
@@ -549,15 +551,15 @@ def check_routine_price_drops(page, products):
         was_in_stock = item.get("in_stock", True)
         offers_msg = format_offers_block(offers)
 
-        # 1. Back in stock
+        # 1. Back in stock alert
         if not was_in_stock and in_stock:
             alerts_triggered += 1
             send_telegram(
                 f"🔥 *BACK IN STOCK ALERT!*\n\n"
-                f"*{escape_markdown(title[:60])}*\n\n"
+                f"*{escape_markdown(title[:55])}*\n\n"
                 f"• Current Price: *₹{current_price:,.0f}*\n"
-                f"• Target Price: ₹{target:,.0f}\n\n"
-                f"Item is now available to order!"
+                f"• Target Price: ₹{target:,.0f}\n"
+                f"Item is now available!"
                 f"{offers_msg}\n\n"
                 f"[Buy Now on {platform}]({item['url']})"
             )
@@ -567,11 +569,11 @@ def check_routine_price_drops(page, products):
             alerts_triggered += 1
             send_telegram(
                 f"🎯 *TARGET PRICE REACHED!*\n\n"
-                f"*{escape_markdown(title[:60])}*\n\n"
+                f"*{escape_markdown(title[:55])}*\n\n"
                 f"• Current Price: *₹{current_price:,.0f}*\n"
                 f"• Target Price: ₹{target:,.0f}\n"
                 f"• Previous Price: ₹{prev_price:,.0f}\n\n"
-                f"🟢 *BUY RECOMMENDATION*: This product is at or below your target price!"
+                f"🟢 *BELOW TARGET*: Ready to buy!"
                 f"{offers_msg}\n\n"
                 f"[Buy Now on {platform}]({item['url']})"
             )
@@ -582,8 +584,7 @@ def check_routine_price_drops(page, products):
             drop_diff = prev_price - current_price
             send_telegram(
                 f"📉 *Price Drop Alert!*\n\n"
-                f"*{escape_markdown(title[:60])}*\n\n"
-                f"• Previous: ₹{prev_price:,.0f}\n"
+                f"*{escape_markdown(title[:55])}*\n\n"
                 f"• New Price: *₹{current_price:,.0f}* (-₹{drop_diff:,.0f})\n"
                 f"• Your Target: ₹{target:,.0f}"
                 f"{offers_msg}\n\n"
