@@ -14,5 +14,13 @@
     "title": "Samsung Galaxy Watch7 44mm LTE (Green Strap, 44)",
     "last_price": 15999.0,
     "target_price": 15500.0
+  },
+  {
+    "id": 3,
+    "url": "https://amzn.in/d/0iVxseVW",
+    "platform": "Amazon",
+    "title": "Amazon Product",
+    "last_price": 0.0,
+    "target_price": 1100.0
   }
 ]
