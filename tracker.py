@@ -87,7 +87,7 @@ def scrape_flipkart(page, url):
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3500)
 
-        # 1. Close login popup if present
+        # 1. Close login dialog if present
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -96,14 +96,14 @@ def scrape_flipkart(page, url):
                 except Exception:
                     pass
 
-        # 2. Title
+        # 2. Extract Title
         for t_sel in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
             elem = page.locator(t_sel).first
             if elem.count() > 0 and elem.inner_text().strip():
                 title = elem.inner_text().strip()
                 break
 
-        # 3. Primary Actual Selling Price (The bold ₹XX,XXX header)
+        # 3. Base Selling Price
         for p_sel in [
             "div.Nx9bqj.CxhGGd",
             "div._30jeq3._16Jk6d",
@@ -117,14 +117,12 @@ def scrape_flipkart(page, url):
                     price = val
                     break
 
-        # Fallback to JSON-LD if DOM selector missed
         if price == 0.0:
             m = re.search(r'"price":\s*(\d+)', page.content())
             if m:
                 price = float(m.group(1))
 
         # 4. Out of Stock Detection
-        # Check specifically for the "Notify Me" or "Sold Out" buttons
         notify_btn = page.locator("button:has-text('Notify Me'), div:has-text('Notify Me')")
         if notify_btn.count() > 0:
             in_stock = False
@@ -133,32 +131,61 @@ def scrape_flipkart(page, url):
             if "Currently Out of Stock" in page_text or "Sold Out" in page_text:
                 in_stock = False
 
-        # 5. Bank Offers Extraction (Targeting the exact cards seen in Flipkart's new UI)
-        # Scan for Bank offer cards: e.g. "₹1,500 off Axis / ICICI Credit Card"
-        offer_cards = page.locator("div:has-text('Bank offers') >> div:has-text('off')")
-        if offer_cards.count() > 0:
-            for i in range(min(offer_cards.count(), 8)):
-                txt = offer_cards.nth(i).inner_text().strip()
-                # Find lines containing discount and bank/card names
-                lines = [re.sub(r"\s+", " ", l).strip() for l in txt.split("\n")]
-                for l in lines:
-                    if ("off" in l.lower() or "cashback" in l.lower()) and ("card" in l.lower() or "bank" in l.lower() or "axis" in l.lower() or "icici" in l.lower() or "sbi" in l.lower()):
-                        if l not in offers and len(l) < 90 and not l.startswith("Apply"):
-                            offers.append(l)
+        # 5. Precise Flipkart Bank Card Extraction
+        # Strategy A: Target individual bank deal cards in modern carousel UI
+        # Locate the container right after "Bank offers" header
+        bank_header = page.locator("text='Bank offers'").first
+        if bank_header.count() > 0:
+            parent_container = bank_header.locator("xpath=./ancestor::div[contains(@class, 'col') or contains(@class, 'row') or string-length() > 20][1]")
+            card_boxes = parent_container.locator("div:has-text('off')")
+            
+            for i in range(min(card_boxes.count(), 8)):
+                raw = card_boxes.nth(i).inner_text().strip()
+                lines = [re.sub(r"\s+", " ", l).strip() for l in raw.split("\n") if l.strip()]
+                # Reconstruct cards that have "₹... off" + Bank Name + Card type
+                combined = " ".join(lines)
+                combined = combined.replace("Apply", "").replace("Best value for you", "").replace("T&C", "").strip()
+                
+                # Extract clean matches like "₹1,500 off Axis Credit Card" or "₹1,750 off ICICI Credit Card"
+                match = re.search(r'(₹[0-9,]+\s*off\s*(?:on\s*)?[A-Za-z ]+?(?:Credit|Debit)?\s*Card)', combined, re.IGNORECASE)
+                if match:
+                    formatted = match.group(1).strip()
+                    if formatted not in offers and len(formatted) > 10:
+                        offers.append(formatted)
 
-        # Regex fallback on raw HTML if the container was virtualized
+        # Strategy B: DOM Locators for classic bulleted offers list
+        if not offers:
+            bullet_items = page.locator("li._16e7Wv, div._27r9r0, span.row._2pd1vg")
+            for i in range(min(bullet_items.count(), 4)):
+                txt = bullet_items.nth(i).inner_text().strip()
+                clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").replace("View Plans", "").strip()
+                if "bank offer" in clean_txt.lower() or "off" in clean_txt.lower():
+                    if clean_txt not in offers and len(clean_txt) > 15:
+                        offers.append(clean_txt)
+
+        # Strategy C: Full Regex Sweep on HTML Source
         if not offers:
             html = page.content()
-            matches = re.findall(r'(₹[0-9,]+\s*off\s*(?:on\s*)?[A-Za-z ]+?(?:Credit|Debit)?\s*Card)', html, re.IGNORECASE)
-            for m in matches:
-                clean_m = re.sub(r"\s+", " ", m).strip()
-                if clean_m not in offers:
-                    offers.append(clean_m)
+            raw_matches = re.findall(r'(₹[0-9,]+\s*off\s*(?:on\s*)?[A-Za-z ]+?(?:Credit|Debit)?\s*Card)', html, re.IGNORECASE)
+            for rm in raw_matches:
+                clean_rm = re.sub(r"\s+", " ", rm).strip()
+                # Exclude dummy/generic labels
+                if clean_rm not in offers and "bank offers" not in clean_rm.lower():
+                    offers.append(clean_rm)
+                if len(offers) >= 3:
+                    break
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
 
-    return title, price, offers, in_stock, clean_url
+    # Remove generic labels if any slipped through
+    cleaned_final_offers = [
+        o for o in offers 
+        if o.lower() not in ["bank offers", "credit card • cashback", "emi offers", "instant loan offers"]
+        and len(o) > 10
+    ]
+
+    return title, price, cleaned_final_offers, in_stock, clean_url
 
 def scrape_amazon(page, url):
     title = "Amazon Product"
