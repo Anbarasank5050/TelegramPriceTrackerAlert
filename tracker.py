@@ -5,12 +5,18 @@ import requests
 from playwright.sync_api import sync_playwright
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+RAW_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+# Clean up any accidental spaces or newlines in the secret
+CHAT_ID = str(RAW_CHAT_ID).strip().replace('"', '').replace("'", "")
 DB_FILE = "products.json"
 
-# --- TELEGRAM HELPER FUNCTIONS ---
+print("--- DIAGNOSTICS START ---")
+print(f"Loaded Configured CHAT_ID: '{CHAT_ID}'")
+print(f"BOT_TOKEN present: {bool(BOT_TOKEN)}")
+
 def send_telegram(text: str):
     if not BOT_TOKEN or not CHAT_ID:
+        print("Cannot send alert: Missing Telegram secrets!")
         return
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
@@ -19,10 +25,15 @@ def send_telegram(text: str):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
-    requests.post(url, json=payload, timeout=15)
+    try:
+        res = requests.post(url, json=payload, timeout=15)
+        print(f"Send status: {res.status_code} | Response: {res.text}")
+    except Exception as e:
+        print(f"Failed to send Telegram message: {e}")
 
 def get_telegram_updates(offset=None):
     if not BOT_TOKEN:
+        print("Cannot get updates: BOT_TOKEN is empty.")
         return []
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
     params = {"timeout": 5}
@@ -31,36 +42,40 @@ def get_telegram_updates(offset=None):
     try:
         res = requests.get(url, params=params, timeout=10)
         data = res.json()
+        if not data.get("ok"):
+            print(f"Telegram API Error: {data}")
+            return []
         return data.get("result", [])
     except Exception as e:
-        print(f"Error fetching updates: {e}")
+        print(f"Error fetching updates from Telegram: {e}")
         return []
 
-# --- DATABASE HELPERS ---
 def load_products():
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, "r") as f:
                 return json.load(f)
-        except Exception:
+        except Exception as e:
+            print(f"Error reading {DB_FILE}: {e}")
             return []
     return []
 
 def save_products(products):
     with open(DB_FILE, "w") as f:
         json.dump(products, f, indent=2)
+    print(f"Saved {len(products)} products to {DB_FILE}")
 
 def clean_price(text: str) -> float:
     nums = re.sub(r"[^\d.]", "", text)
     return float(nums) if nums else 0.0
 
-# --- SCRAPER LOGIC ---
 def scrape_item(page, url: str):
     platform = "Flipkart" if "flipkart.com" in url else "Amazon"
     title = f"{platform} Product"
     price = 0.0
     offers = []
 
+    print(f"Scraping ({platform}): {url}")
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
 
@@ -81,11 +96,6 @@ def scrape_item(page, url: str):
                     if val > 0:
                         price = val
                         break
-            offer_boxes = page.locator("#itembox-InstantBankDiscount, .offers-items")
-            for i in range(min(offer_boxes.count(), 3)):
-                t = offer_boxes.nth(i).inner_text().strip()
-                if t:
-                    offers.append(t)
 
         elif platform == "Flipkart":
             page.wait_for_timeout(3000)
@@ -100,19 +110,16 @@ def scrape_item(page, url: str):
                     if val > 0:
                         price = val
                         break
-            offer_elements = page.locator("li._16e7Wv, div._27r9r0, span.row._2pd1vg")
-            for i in range(min(offer_elements.count(), 3)):
-                t = offer_elements.nth(i).inner_text().strip()
-                if t:
-                    offers.append(t.replace("T&C", "").strip())
     except Exception as e:
         print(f"Scrape error on {url}: {e}")
 
+    print(f"Scraped Title: {title[:40]}... | Found Price: ₹{price}")
     return platform, title, price, offers
 
-# --- PROCESS INCOMING TELEGRAM COMMANDS ---
 def process_incoming_commands(page, products):
     updates = get_telegram_updates()
+    print(f"Total pending messages received from Telegram: {len(updates)}")
+    
     if not updates:
         return products, False
 
@@ -122,23 +129,27 @@ def process_incoming_commands(page, products):
     for upd in updates:
         latest_update_id = upd["update_id"]
         msg = upd.get("message", {})
-        sender_id = str(msg.get("chat", {}).get("id", ""))
+        sender_id = str(msg.get("chat", {}).get("id", "")).strip()
         text = msg.get("text", "").strip()
 
-        # Security: only respond to your personal chat ID
-        if sender_id != CHAT_ID or not text:
+        print(f"Received message: '{text}' from Chat ID: '{sender_id}'")
+
+        # Verify chat ID match
+        if sender_id != CHAT_ID:
+            print(f"SECURITY MISMATCH: Incoming Chat ID '{sender_id}' does not match your Secret CHAT_ID '{CHAT_ID}'. Skipping!")
             continue
 
         parts = text.split()
+        if not parts:
+            continue
         cmd = parts[0].lower()
 
-        # /add <url> <target_price>
         if cmd == "/add" and len(parts) >= 3:
             url = parts[1]
             try:
                 target_p = float(parts[2])
             except ValueError:
-                send_telegram("❌ Target price must be a valid number. Example:\n`/add https://... 15000`")
+                send_telegram("❌ Target price must be a number. Example:\n`/add https://... 15000`")
                 continue
 
             send_telegram(f"🔍 Analyzing link and extracting details...")
@@ -162,18 +173,16 @@ def process_incoming_commands(page, products):
                 f"🏬 *Platform:* {platform}"
             )
 
-        # /list
         elif cmd == "/list":
             if not products:
                 send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
             else:
                 lines = ["📋 *Current Tracked Items:*"]
                 for i, p in enumerate(products, 1):
-                    p["id"] = i  # keep IDs sequential
+                    p["id"] = i
                     lines.append(f"*{i}. [{p['platform']}]* {p['title']}\n   • Last Price: ₹{p['last_price']:,.0f} | Target: ₹{p['target_price']:,.0f}\n   • [Link]({p['url']})")
                 send_telegram("\n\n".join(lines))
 
-        # /remove <number>
         elif cmd == "/remove" and len(parts) >= 2:
             try:
                 idx = int(parts[1]) - 1
@@ -186,64 +195,22 @@ def process_incoming_commands(page, products):
             except ValueError:
                 send_telegram("❌ Please provide a valid index number. Example: `/remove 1`")
 
-        # /help
         elif cmd in ["/help", "/start"]:
             send_telegram(
-                "🤖 *Price Tracker Bot Commands:*\n\n"
-                "• `/add <url> <target>` - Track a new Amazon/Flipkart product\n"
-                "• `/list` - View all active items & current prices\n"
-                "• `/remove <num>` - Delete product from watchlist\n"
-                "• `/check` - Trigger immediate deal comparison"
+                "🤖 *Price Tracker Bot Online!*\n\n"
+                "• `/add <url> <target>` - Track a product\n"
+                "• `/list` - View watchlist\n"
+                "• `/remove <num>` - Delete product"
             )
 
-    # Acknowledge processed Telegram messages so they don't re-trigger
     if latest_update_id > 0:
         get_telegram_updates(offset=latest_update_id + 1)
 
     return products, modified
 
-# --- CHECK ACTIVE WATCHLIST PRICES ---
-def check_price_drops(page, products):
-    modified = False
-    for item in products:
-        platform, title, current_price, offers = scrape_item(page, item["url"])
-        if current_price <= 0:
-            continue
-
-        prev_price = item.get("last_price", 0.0)
-        target = item.get("target_price", 0.0)
-
-        # 1. Price drop alert
-        if current_price < prev_price and prev_price > 0:
-            drop_diff = prev_price - current_price
-            send_telegram(
-                f"📉 *Price Dropped!*\n\n"
-                f"*{title[:60]}...*\n\n"
-                f"• Previous: ₹{prev_price:,.0f}\n"
-                f"• New Price: ₹{current_price:,.0f} (-₹{drop_diff:,.0f})\n"
-                f"• Target: ₹{target:,.0f}\n\n"
-                f"[Open Deal on {platform}]({item['url']})"
-            )
-
-        # 2. Target hit alert
-        if current_price <= target and prev_price > target:
-            send_telegram(
-                f"🎯 *Target Price Reached!*\n\n"
-                f"*{title[:60]}...*\n\n"
-                f"• Current Price: ₹{current_price:,.0f}\n"
-                f"• Target Met: ₹{target:,.0f}\n\n"
-                f"[Buy Now on {platform}]({item['url']})"
-            )
-
-        # Update saved state
-        if current_price != prev_price:
-            item["last_price"] = current_price
-            modified = True
-
-    return products, modified
-
 def main():
     products = load_products()
+    print(f"Loaded existing products from file: {len(products)}")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -257,18 +224,14 @@ def main():
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
-        # 1. Process any incoming Telegram commands (/add, /list, /remove)
-        products, modified_cmds = process_incoming_commands(page, products)
-
-        # 2. Check deals across all tracked items
-        products, modified_prices = check_price_drops(page, products)
-
+        products, modified = process_incoming_commands(page, products)
         browser.close()
 
-    # Save to JSON file if anything changed
-    if modified_cmds or modified_prices:
+    if modified:
         save_products(products)
-        print("Database updated with new entries/prices.")
+    else:
+        print("No changes to database.")
+    print("--- DIAGNOSTICS END ---")
 
 if __name__ == "__main__":
     main()
