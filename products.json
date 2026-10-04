@@ -4,8 +4,9 @@
     "url": "https://dl.flipkart.com/s/IYo0i5NNNN",
     "platform": "Flipkart",
     "title": "Samsung Galaxy Watch7 44mm LTE (Green Strap, 44)",
-    "last_price": 15999.0,
-    "target_price": 15500.0
+    "last_price": 14499.0,
+    "target_price": 15500.0,
+    "in_stock": false
   },
   {
     "id": 2,
@@ -13,14 +14,16 @@
     "platform": "Amazon",
     "title": "Sahara Seats Compatible With Highness CB 350 Adjustable Back Rest",
     "last_price": 1199.0,
-    "target_price": 1120.0
+    "target_price": 1120.0,
+    "in_stock": true
   },
   {
     "id": 3,
     "url": "https://dl.flipkart.com/s/IiXsWRNNNN",
     "platform": "Flipkart",
     "title": "IQOO Z11 lite 5G (Midnight Blue, 128 GB) (6 GB RAM)",
-    "last_price": 22949.0,
-    "target_price": 21999.0
+    "last_price": 21449.0,
+    "target_price": 21999.0,
+    "in_stock": true
   }
 ]
