@@ -29,7 +29,7 @@ def send_telegram(text: str):
         res = requests.post(url, json=payload, timeout=20)
         print(f"Telegram status: {res.status_code}")
         if res.status_code != 200:
-            print(f"Telegram error response: {res.text}")
+            print(f"Telegram error: {res.text}")
     except Exception as e:
         print(f"Failed to send Telegram message: {e}")
 
@@ -47,8 +47,17 @@ def save_products(products):
         json.dump(products, f, indent=2)
 
 def clean_price(text: str) -> float:
-    nums = re.sub(r"[^\d.]", "", text)
-    return float(nums) if nums else 0.0
+    if not text:
+        return 0.0
+    cleaned = re.sub(r"[^\d.]", "", text).rstrip(".")
+    # If multiple decimal points exist, take the first valid number
+    if cleaned.count(".") > 1:
+        parts = cleaned.split(".")
+        cleaned = f"{parts[0]}.{parts[1]}"
+    try:
+        return float(cleaned)
+    except Exception:
+        return 0.0
 
 def scrape_flipkart(page, url):
     title = "Flipkart Product"
@@ -60,7 +69,7 @@ def scrape_flipkart(page, url):
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
 
-        # Dismiss login modal if present
+        # Dismiss login popup if present
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -90,7 +99,7 @@ def scrape_flipkart(page, url):
             if match:
                 price = float(match.group(1))
 
-        # Bank discounts & offers
+        # Offers
         offer_elements = page.locator("li._16e7Wv, div._27r9r0, span.row._2pd1vg")
         for i in range(min(offer_elements.count(), 2)):
             t = offer_elements.nth(i).inner_text().strip()
@@ -108,11 +117,42 @@ def scrape_amazon(page, url):
     clean_url = url.split("?")[0] if "?" in url else url
 
     try:
+        # Load Amazon product page and give dynamic pricing scripts time to hydrate
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
-        if page.locator("#productTitle").count() > 0:
-            title = page.locator("#productTitle").first.inner_text().strip()
+        page.wait_for_timeout(3500)
 
-        for sel in [".a-price-whole", ".a-price .a-offscreen", "#priceblock_ourprice", "#corePriceDisplay_desktop_feature_div .a-price-whole"]:
+        # Detect robot challenge / CAPTCHA
+        if "captcha" in page.url.lower() or "Robot Check" in page.title() or page.locator("form[action*='validateCaptcha']").count() > 0:
+            print("Amazon presented CAPTCHA, attempting reload with delay...")
+            page.wait_for_timeout(2000)
+            page.reload(wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(3000)
+
+        # 1. Product Title
+        for t_sel in ["#productTitle", "#title span", "h1#title"]:
+            elem = page.locator(t_sel).first
+            if elem.count() > 0 and elem.inner_text().strip():
+                title = elem.inner_text().strip()
+                break
+
+        # 2. Multi-tier Price Selectors (Matches all modern Amazon India variants)
+        price_selectors = [
+            "#corePriceDisplay_desktop_feature_div .priceToPay span.a-offscreen",
+            "#corePrice_desktop .priceToPay span.a-offscreen",
+            ".apexPriceToPay span.a-offscreen",
+            ".priceToPay span.a-offscreen",
+            "#corePriceDisplay_desktop_feature_div .a-price-whole",
+            "#corePrice_feature_div .a-price-whole",
+            "#priceblock_ourprice",
+            "#priceblock_dealprice",
+            "#priceblock_saleprice",
+            "#tp_price_block_total_price_ww .a-offscreen",
+            "#buyBoxAccordion .a-price .a-offscreen",
+            ".a-price.a-color-price .a-offscreen",
+            ".a-price .a-offscreen"
+        ]
+
+        for sel in price_selectors:
             elem = page.locator(sel).first
             if elem.count() > 0:
                 val = clean_price(elem.inner_text())
@@ -120,11 +160,32 @@ def scrape_amazon(page, url):
                     price = val
                     break
 
-        offer_boxes = page.locator("#itembox-InstantBankDiscount, .offers-items")
+        # 3. Fallback: Search Amazon's internal JSON-LD / Twister state
+        if price == 0.0:
+            content = page.content()
+            patterns = [
+                r'"priceAmount":\s*([0-9.]+)',
+                r'"buyingPrice":\s*([0-9.]+)',
+                r'"price":\s*"₹?([0-9,.]+)"',
+                r'"displayPrice":\s*"₹?([0-9,.]+)"'
+            ]
+            for pat in patterns:
+                m = re.search(pat, content)
+                if m:
+                    val = clean_price(m.group(1))
+                    if val > 0:
+                        price = val
+                        break
+
+        # 4. Extract active bank / card discount offers
+        offer_boxes = page.locator("#itembox-InstantBankDiscount, .offers-items, #sopp_feature_div, .bank-offers")
         for i in range(min(offer_boxes.count(), 2)):
             t = offer_boxes.nth(i).inner_text().strip()
             if t:
-                offers.append(t)
+                # Clean multiple lines inside card box into single readable string
+                single_line = " ".join(t.split())
+                offers.append(single_line)
+
     except Exception as e:
         print(f"Scrape error (Amazon): {e}")
 
@@ -187,11 +248,12 @@ def process_command(page, products):
 
         buy_advice = ""
         if 0 < price <= target_p:
-            buy_advice = "\n\n🟢 *BUY NOW RECOMMENDATION*: Current price is already below your alert target!"
+            buy_advice = "\n\n🟢 *BUY RECOMMENDATION*: Current price is already below your alert target!"
         else:
-            buy_advice = f"\n\n⏳ *Tracking Active*: We will notify you when price drops to or below ₹{target_p:,.0f}."
+            diff = price - target_p if price > 0 else 0
+            buy_advice = f"\n\n⏳ *Tracking Active*: Currently ₹{diff:,.0f} above target. We will alert you on drops."
 
-        offer_str = f"\n💳 *Offers:* {escape_markdown(offers[0])}" if offers else ""
+        offer_str = f"\n💳 *Offers:* {escape_markdown(offers[0][:80])}" if offers else ""
 
         send_telegram(
             f"✅ *Added to Watchlist!*\n\n"
@@ -202,7 +264,7 @@ def process_command(page, products):
         )
         return products, True, True
 
-    # /list: Quick view of saved database
+    # /list: View current watchlist
     elif cmd == "/list":
         if not products:
             send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
@@ -211,7 +273,7 @@ def process_command(page, products):
             for i, p in enumerate(products, 1):
                 p["id"] = i
                 safe_title = escape_markdown(p['title'])
-                status_icon = "🟢" if p['last_price'] <= p['target_price'] and p['last_price'] > 0 else "⚪"
+                status_icon = "🟢" if 0 < p['last_price'] <= p['target_price'] else "⚪"
                 lines.append(
                     f"{status_icon} *{i}. [{p['platform']}]* {safe_title}\n"
                     f"   • Last Price: ₹{p['last_price']:,.0f} | Target: ₹{p['target_price']:,.0f}\n"
@@ -247,7 +309,7 @@ def process_command(page, products):
             if 0 < current_price <= target:
                 rec_box = "🟢 *BUY RECOMMENDATION*: Price is BELOW your target!"
             else:
-                rec_box = f"⏳ Above target by ₹{abs(current_price - target):,.0f}" if current_price > 0 else "Status: Unknown"
+                rec_box = f"⏳ Above target by ₹{abs(current_price - target):,.0f}" if current_price > 0 else "Status: Price Unavailable"
 
             entry = (
                 f"*{i}. [{platform}]* {clean_title}\n"
@@ -336,7 +398,7 @@ def check_routine_price_drops(page, products):
 
     # If no price drops occurred across the watchlist, send a quiet summary update
     if alerts_triggered == 0 and len(products) > 0:
-        send_telegram("ℹ️️ *Routine 4-Hour Check Complete*: All tracked items checked. No price drops detected.")
+        send_telegram("ℹ *Routine 4-Hour Check Complete*: All tracked items checked. No price drops detected.")
 
     return products, modified
 
@@ -346,13 +408,25 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox", "--disable-setuid-sandbox"]
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage"
+            ]
         )
         context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             locale="en-IN",
             timezone_id="Asia/Kolkata",
-            viewport={"width": 1366, "height": 768}
+            viewport={"width": 1366, "height": 768},
+            extra_http_headers={
+                "Accept-Language": "en-IN,en;q=0.9",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "sec-ch-ua": '"Not/A)Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"',
+                "sec-ch-ua-mobile": "?0",
+                "sec-ch-ua-platform": '"Windows"'
+            }
         )
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
