@@ -68,12 +68,10 @@ def resolve_url(url: str) -> str:
         return url
 
 def clean_flipkart_url(url: str) -> str:
-    resolved = resolve_url(url)
-    pid_match = re.search(r'[?&](pid=[A-Za-z0-9]+)', resolved)
-    base = resolved.split("?")[0]
-    if pid_match:
-        return f"{base}?{pid_match.group(1)}"
-    return base
+    """Follows short links only without stripping pid and lid listing parameters."""
+    if "dl.flipkart.com" in url or "fkrt.it" in url:
+        return resolve_url(url)
+    return url
 
 def extract_asin(url: str) -> str:
     match = re.search(r"/(?:dp|gp/product|d)/([A-Z0-9]{10})", url)
@@ -122,9 +120,9 @@ def scrape_flipkart(page, url):
 
     try:
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3500)
+        page.wait_for_timeout(2500)
 
-        # 1. Close login popup
+        # 1. Close login popup if present
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -133,14 +131,18 @@ def scrape_flipkart(page, url):
                 except Exception:
                     pass
 
-        # 2. Extract Title
+        # 2. Scroll to hydrate the price and offers containers
+        page.mouse.wheel(0, 500)
+        page.wait_for_timeout(2000)
+
+        # 3. Extract Title
         for t_sel in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
             elem = page.locator(t_sel).first
             if elem.count() > 0 and elem.inner_text().strip():
                 title = elem.inner_text().strip()
                 break
 
-        # 3. Base Selling Price
+        # 4. Extract Real Base Price
         for p_sel in [
             "div.Nx9bqj.CxhGGd",
             "div.Nx9bqj",
@@ -156,117 +158,70 @@ def scrape_flipkart(page, url):
                     price = val
                     break
 
-        if price == 0.0:
-            m = re.search(r'"price":\s*(\d+)', page.content())
-            if m:
-                price = float(m.group(1))
+        body_text = page.locator("body").inner_text()
 
+        # Fallback to Buy Now button or JSON-LD if price selector missed
         if price == 0.0:
-            m_bn = re.search(r'Buy now\s+at\s+₹([0-9,]+)', page.locator("body").inner_text(), re.I)
+            m_bn = re.search(r'Buy now\s*(?:at)?\s*₹\s*([0-9,]+)', body_text, re.IGNORECASE)
             if m_bn:
                 price = clean_price(m_bn.group(1))
 
-        # 4. Out of Stock Detection
+        if price == 0.0:
+            m_json = re.search(r'"price":\s*(\d+)', page.content())
+            if m_json:
+                price = float(m_json.group(1))
+
+        # 5. Out of Stock Detection
         notify_btn = page.locator("button:has-text('Notify Me'), div:has-text('Notify Me')")
-        body_text = page.locator("body").inner_text()
         if notify_btn.count() > 0 or "Notify Me" in body_text:
             in_stock = False
         elif "Currently Out of Stock" in body_text or "Sold Out" in body_text:
             in_stock = False
 
-        # 5. DOM CARD EXTRACTOR (Captures exact UI Bank & EMI Cards)
-        card_results = page.evaluate("""
-            () => {
-                const results = [];
-                const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-                const allElements = Array.from(document.querySelectorAll('*'));
+        # 6. DYNAMIC EMI OFFERS (Captures ₹4,000 / ₹1,600 off cards)
+        if "EMI offers" in body_text:
+            emi_section = body_text.split("EMI offers", 1)[1]
+            for stop in ["Instant loan", "Apply for Card", "Exchange offer", "Specifications", "Ratings"]:
+                if stop in emi_section:
+                    emi_section = emi_section.split(stop, 1)[0]
+            clean_emi = re.sub(r'\s+', ' ', emi_section)
 
-                // --- A. EMI OFFER CARDS ---
-                // Find innermost card containers that contain both "/m" and "off"
-                const emiCards = allElements.filter(el => {
-                    const txt = el.innerText || '';
-                    if (txt.includes('/m') && /off/i.test(txt) && txt.length < 250) {
-                        const hasMatchingChild = Array.from(el.children).some(ch => 
-                            ch.innerText && ch.innerText.includes('/m') && /off/i.test(ch.innerText)
-                        );
-                        return !hasMatchingChild;
-                    }
-                    return false;
-                });
-
-                emiCards.forEach(card => {
-                    const txt = clean(card.innerText);
-                    const rateMatch = txt.match(/(₹\\s*[0-9,]+\\s*\\/m)/i);
-                    const offMatch = txt.match(/(₹\\s*[0-9,]+\\s*off)/i);
-                    
-                    let bank = "";
-                    if (/icici/i.test(txt)) bank = "ICICI Bank";
-                    else if (/flipkart\\s*axis/i.test(txt)) bank = "Flipkart Axis Bank";
-                    else if (/axis/i.test(txt)) bank = "Axis Bank";
-                    else if (/sbi/i.test(txt)) bank = "SBI";
-                    else if (/hdfc/i.test(txt)) bank = "HDFC Bank";
-
-                    if (rateMatch && offMatch) {
-                        const rate = rateMatch[1].replace(/\\s+/g, '');
-                        const off = offMatch[1].replace(/\\s+/g, ' ');
-                        const bankLabel = bank ? `${bank} Credit Card` : "Credit Card";
-                        results.push(`EMI: ${off} on ${bankLabel} (${rate})`);
-                    }
-                });
-
-                // --- B. BANK OFFER CARDS ---
-                // Find cards directly under the "Bank offers" section
-                const bankCards = allElements.filter(el => {
-                    const txt = el.innerText || '';
-                    if (!txt.includes('/m') && /₹\\s*[0-9,]+(\\s*off)?/i.test(txt) && txt.length < 160) {
-                        if (/credit|debit|upi|sbi|axis|icici|cred/i.test(txt)) {
-                            const hasMatchingChild = Array.from(el.children).some(ch => 
-                                ch.innerText && /₹\\s*[0-9,]+(\\s*off)?/i.test(ch.innerText) && /credit|debit|upi|sbi|axis|icici|cred/i.test(ch.innerText)
-                            );
-                            return !hasMatchingChild;
-                        }
-                    }
-                    return false;
-                });
-
-                bankCards.forEach(card => {
-                    const txt = clean(card.innerText);
-                    if (txt.includes('/m') || /loan/i.test(txt) || /exchange/i.test(txt)) return;
-
-                    const offMatch = txt.match(/(₹\\s*[0-9,]+\\s*off)/i) || txt.match(/(₹\\s*[0-9,]+)/i);
-                    if (offMatch) {
-                        const off = offMatch[1].replace(/\\s+/g, ' ');
-                        let bank = "";
-                        if (/flipkart\\s*sbi/i.test(txt)) bank = "Flipkart SBI Credit Card";
-                        else if (/flipkart\\s*axis/i.test(txt)) bank = "Flipkart Axis Bank Credit Card";
-                        else if (/icici/i.test(txt)) bank = "ICICI Credit Card";
-                        else if (/axis/i.test(txt)) bank = "Axis Credit Card";
-                        else if (/cred/i.test(txt)) bank = "CRED UPI";
-                        else if (/upi/i.test(txt)) bank = "UPI";
-
-                        if (bank) {
-                            const offText = off.toLowerCase().includes('off') ? off : `${off} off`;
-                            results.push(`${offText} on ${bank}`);
-                        }
-                    }
-                });
-
-                return results;
-            }
-        """)
-
-        if card_results:
-            offers.extend(card_results)
-
-        # 6. Fallback Python extraction for EMI if DOM evaluation was empty
-        if not any("EMI:" in o for o in offers) and "EMI offers" in body_text:
-            emi_fallback = re.findall(
-                r'(₹[0-9,]+/m)[\s\S]{1,80}?(ICICI Bank|Flipkart Axis Bank|Axis Bank|SBI|HDFC Bank)[\s\S]{1,80}?(₹[0-9,]+\s*off)',
-                body_text,
+            # Robust pattern handling the tenure string "(3 mont... Apply"
+            emi_matches = re.findall(
+                r'(₹\s*[0-9,]+\s*/m)[\s\S]{1,60}?([A-Za-z0-9 ]+?Bank)[\s\S]{1,60}?(₹\s*[0-9,]+\s*off)',
+                clean_emi,
                 re.IGNORECASE
             )
-            for rate, bank, off in emi_fallback:
-                offers.append(f"EMI: {off.strip()} on {bank.strip()} Credit Card ({rate.strip()})")
+            for rate, bank, off in emi_matches:
+                clean_rate = rate.replace(" ", "")
+                clean_off = off.strip()
+                clean_bank = bank.replace("Apply", "").strip()
+                emi_str = f"EMI: {clean_off} on {clean_bank} Credit Card ({clean_rate})"
+                if emi_str not in offers:
+                    offers.append(emi_str)
+
+        # 7. REGULAR BANK OFFERS
+        if "Bank offers" in body_text:
+            bank_section = body_text.split("Bank offers", 1)[1]
+            for stop in ["EMI offers", "Instant loan", "Apply for Card", "Exchange offer", "Specifications"]:
+                if stop in bank_section:
+                    bank_section = bank_section.split(stop, 1)[0]
+            clean_bank = re.sub(r'\s+', ' ', bank_section).replace("Apply", "").replace("Best value for you", "")
+            
+            bank_matches = re.findall(
+                r'(₹\s*[0-9,]+(?:\s*off)?)\s+([A-Za-z0-9 ]+?(?:Credit Card|Debit Card|UPI|Cashback|Bank|SBI|Axis|ICICI)[^•\n\>]*)',
+                clean_bank,
+                re.IGNORECASE
+            )
+            for off, bank in bank_matches:
+                clean_o = off.strip()
+                if not clean_o.lower().endswith("off"):
+                    clean_o += " off"
+                clean_b = bank.strip()
+                if len(clean_b) > 2 and clean_b.lower() not in ["upi", "bank"]:
+                    b_str = f"{clean_o} on {clean_b}"
+                    if b_str not in offers:
+                        offers.append(b_str)
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
@@ -293,7 +248,7 @@ def scrape_amazon(page, url):
         page.context.add_cookies([
             {"name": "i18n-prefs", "value": "INR", "domain": ".amazon.in", "path": "/"},
             {"name": "lc-acbin", "value": "en_IN", "domain": ".amazon.in", "path": "/"},
-            {"name": "sp-cdn", "value": '"L5Z9:IN"', "domain": ".amazon.in", "path": "/"}
+            {"sp-cdn": "L5Z9:IN", "name": "sp-cdn", "value": '"L5Z9:IN"', "domain": ".amazon.in", "path": "/"}
         ])
 
         page.goto(target_url, wait_until="domcontentloaded", timeout=50000)
@@ -386,8 +341,16 @@ def scrape_item(page, url):
 def format_offers_block(offers):
     if not offers:
         return ""
+    # Separate EMI and standard card offers so EMI is never drowned out
+    emi_offers = [o for o in offers if o.startswith("EMI:")]
+    bank_offers = [o for o in offers if not o.startswith("EMI:")]
+
+    selected = emi_offers[:3] + bank_offers[:3]
+    if not selected:
+        selected = offers[:5]
+
     lines = ["\n💳 *Bank & EMI Offers:*"]
-    for off in offers[:6]:
+    for off in selected:
         clean_off = escape_markdown(off.strip()[:100])
         lines.append(f"   • {clean_off}")
     return "\n".join(lines)
@@ -515,7 +478,7 @@ def process_command(page, products):
             elif current_price > target:
                 rec_box = f"⏳ Above target by ₹{abs(current_price - target):,.0f}"
             else:
-                rec_box = "⚠️️ Status: Price Unavailable"
+                rec_box = "⚠️ Status: Price Unavailable"
 
             offers_str = format_offers_block(offers)
 
