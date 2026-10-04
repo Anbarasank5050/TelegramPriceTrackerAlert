@@ -27,6 +27,8 @@ def send_telegram(text: str):
     try:
         res = requests.post(url, json=payload, timeout=20)
         print(f"Telegram status: {res.status_code}")
+        if res.status_code != 200:
+            print(f"Telegram error: {res.text}")
     except Exception as e:
         print(f"Failed to send Telegram message: {e}")
 
@@ -54,6 +56,17 @@ def clean_price(text: str) -> float:
         return float(cleaned)
     except Exception:
         return 0.0
+
+def resolve_url(url: str) -> str:
+    """Follows amzn.in and fkrt.it redirects to the final canonical URL."""
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        }
+        res = requests.head(url, allow_redirects=True, timeout=15, headers=headers)
+        return res.url if res.url else url
+    except Exception:
+        return url
 
 def scrape_flipkart(page, url):
     title = "Flipkart Product"
@@ -107,22 +120,27 @@ def scrape_amazon(page, url):
     price = 0.0
     offers = []
 
+    # Resolve any short links first
+    resolved_url = resolve_url(url)
+    clean_url = resolved_url.split("?")[0] if "?" in resolved_url else resolved_url
+
     try:
-        # Navigate and wait until redirects settle
-        page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        
-        # If redirected from amzn.in, wait for the actual product page URL
-        if "amzn.in" in url:
-            page.wait_for_url(lambda u: "amazon.in" in u and "amzn.in" not in u, timeout=15000)
+        # Pre-set Amazon India regional cookies so prices always show in INR
+        page.context.add_cookies([
+            {"name": "i18n-prefs", "value": "INR", "domain": ".amazon.in", "path": "/"},
+            {"name": "lc-acbin", "value": "en_IN", "domain": ".amazon.in", "path": "/"},
+            {"name": "sp-cdn", "value": '"L5Z9:IN"', "domain": ".amazon.in", "path": "/"}
+        ])
 
-        page.wait_for_timeout(3500)
+        page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4000)
 
-        # Handle Amazon CAPTCHA if prompted
-        if "captcha" in page.url.lower() or "Robot Check" in page.title() or page.locator("form[action*='validateCaptcha']").count() > 0:
-            print("Amazon CAPTCHA detected, retrying...")
-            page.wait_for_timeout(2000)
+        # Detect robot challenge
+        if "captcha" in page.url.lower() or "Robot Check" in page.title():
+            print("Amazon CAPTCHA hit, reloading...")
+            page.wait_for_timeout(2500)
             page.reload(wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(3000)
+            page.wait_for_timeout(3500)
 
         # 1. Product Title
         for t_sel in ["#productTitle", "#title span", "h1#title", "#title"]:
@@ -131,21 +149,23 @@ def scrape_amazon(page, url):
                 title = elem.inner_text().strip()
                 break
 
-        # 2. Selectors for Price
+        # 2. Comprehensive Price Selectors
         price_selectors = [
-            "#corePriceDisplay_desktop_feature_div .priceToPay span.a-offscreen",
-            "#corePrice_desktop .priceToPay span.a-offscreen",
-            ".apexPriceToPay span.a-offscreen",
             ".priceToPay span.a-offscreen",
+            "#corePriceDisplay_desktop_feature_div .priceToPay span.a-offscreen",
+            ".apexPriceToPay span.a-offscreen",
+            "#corePrice_desktop .priceToPay span.a-offscreen",
             "#corePriceDisplay_desktop_feature_div .a-price-whole",
             "#corePrice_feature_div .a-price-whole",
+            ".a-price-whole",
             "#priceblock_ourprice",
             "#priceblock_dealprice",
             "#priceblock_saleprice",
             "#tp_price_block_total_price_ww .a-offscreen",
             "#buyBoxAccordion .a-price .a-offscreen",
             ".a-price.a-color-price .a-offscreen",
-            ".a-price .a-offscreen"
+            "#sns-base-price",
+            "#price"
         ]
 
         for sel in price_selectors:
@@ -156,22 +176,25 @@ def scrape_amazon(page, url):
                     price = val
                     break
 
-        # 3. Fallback: Search regex across page source
+        # 3. Fallback: Check JSON-LD and page source scripts
         if price == 0.0:
             content = page.content()
             patterns = [
                 r'"priceAmount":\s*([0-9.]+)',
                 r'"buyingPrice":\s*([0-9.]+)',
-                r'"price":\s*"₹?([0-9,.]+)"',
-                r'"displayPrice":\s*"₹?([0-9,.]+)"'
+                r'"price":\s*"([0-9,.]+)"',
+                r'"currentPrice":\s*([0-9.]+)',
+                r'₹\s*([0-9,]+(?:\.[0-9]{2})?)'
             ]
             for pat in patterns:
-                m = re.search(pat, content)
-                if m:
-                    val = clean_price(m.group(1))
-                    if val > 0:
+                matches = re.findall(pat, content)
+                for m in matches:
+                    val = clean_price(m)
+                    if val > 50.0:  # avoid picking up ₹0 or single digit counts
                         price = val
                         break
+                if price > 0:
+                    break
 
         # 4. Bank Discount Offers
         offer_boxes = page.locator("#itembox-InstantBankDiscount, .offers-items, #sopp_feature_div, .bank-offers")
@@ -184,9 +207,7 @@ def scrape_amazon(page, url):
     except Exception as e:
         print(f"Scrape error (Amazon): {e}")
 
-    # Return the final redirected landing URL along with details
-    final_url = page.url.split("?")[0] if page.url else url
-    return title, price, offers, final_url
+    return title, price, offers, clean_url
 
 def scrape_item(page, url):
     if "flipkart.com" in url:
@@ -230,7 +251,7 @@ def process_command(page, products):
             send_telegram("❌ Target price must be a number. Example:\n`/add https://... 1500`")
             return products, False, True
 
-        send_telegram("🔍 Resolving product link and fetching price...")
+        send_telegram("🔍 Resolving link and checking price...")
         platform, title, price, offers, resolved_url = scrape_item(page, raw_url)
 
         new_item = {
@@ -244,19 +265,21 @@ def process_command(page, products):
         products.append(new_item)
         clean_title = escape_markdown(new_item['title'])
 
-        buy_advice = ""
         if 0 < price <= target_p:
             buy_advice = "\n\n🟢 *BUY RECOMMENDATION*: Current price is already below your alert target!"
-        else:
-            diff = price - target_p if price > 0 else 0
+        elif price > 0:
+            diff = price - target_p
             buy_advice = f"\n\n⏳ *Tracking Active*: Currently ₹{diff:,.0f} above target. We will alert you on drops."
+        else:
+            buy_advice = "\n\n⚠️ *Price currently hidden or unlisted*: We will keep monitoring for updates."
 
+        price_str = f"₹{price:,.0f}" if price > 0 else "Unavailable"
         offer_str = f"\n💳 *Offers:* {escape_markdown(offers[0][:80])}" if offers else ""
 
         send_telegram(
             f"✅ *Added to Watchlist!*\n\n"
             f"📦 *Product:* {clean_title}\n"
-            f"🏷 *Current Price:* ₹{price:,.0f}\n"
+            f"🏷 *Current Price:* {price_str}\n"
             f"🎯 *Target Price:* ₹{target_p:,.0f}\n"
             f"🏬 *Platform:* {platform}{offer_str}{buy_advice}"
         )
@@ -271,9 +294,10 @@ def process_command(page, products):
                 p["id"] = i
                 safe_title = escape_markdown(p['title'])
                 status_icon = "🟢" if 0 < p['last_price'] <= p['target_price'] else "⚪"
+                p_display = f"₹{p['last_price']:,.0f}" if p['last_price'] > 0 else "Unavailable"
                 lines.append(
                     f"{status_icon} *{i}. [{p['platform']}]* {safe_title}\n"
-                    f"   • Last Price: ₹{p['last_price']:,.0f} | Target: ₹{p['target_price']:,.0f}\n"
+                    f"   • Last Price: {p_display} | Target: ₹{p['target_price']:,.0f}\n"
                     f"   • [View Product]({p['url']})"
                 )
             lines.append("\n_Send `/status` for live price updates across all products._")
@@ -304,8 +328,10 @@ def process_command(page, products):
 
             if 0 < current_price <= target:
                 rec_box = "🟢 *BUY RECOMMENDATION*: Price is BELOW your target!"
+            elif current_price > target:
+                rec_box = f"⏳ Above target by ₹{abs(current_price - target):,.0f}"
             else:
-                rec_box = f"⏳ Above target by ₹{abs(current_price - target):,.0f}" if current_price > 0 else "Status: Price Unavailable"
+                rec_box = "⚠️ Status: Price Unavailable"
 
             entry = (
                 f"*{i}. [{platform}]* {clean_title}\n"
@@ -341,7 +367,7 @@ def process_command(page, products):
             "• `/status` - Live check all items, current vs previous vs target\n"
             "• `/list` - View saved watchlist\n"
             "• `/remove <num>` - Delete an item\n\n"
-            "_Runs automated checks every 4 hours._"
+            "_Automated checks run every 4 hours._"
         )
         return products, False, True
 
