@@ -15,6 +15,7 @@ def escape_markdown(text: str) -> str:
 
 def send_telegram(text: str):
     if not BOT_TOKEN or not CHAT_ID:
+        print("Missing Telegram credentials!")
         return
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
@@ -23,21 +24,11 @@ def send_telegram(text: str):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
-    requests.post(url, json=payload, timeout=15)
-
-def get_telegram_updates(offset=None):
-    if not BOT_TOKEN:
-        return []
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
-    params = {"timeout": 3}
-    if offset:
-        params["offset"] = offset
     try:
-        res = requests.get(url, params=params, timeout=8)
-        data = res.json()
-        return data.get("result", []) if data.get("ok") else []
-    except Exception:
-        return []
+        res = requests.post(url, json=payload, timeout=15)
+        print(f"Telegram status: {res.status_code}")
+    except Exception as e:
+        print(f"Failed to send Telegram message: {e}")
 
 def load_products():
     if os.path.exists(DB_FILE):
@@ -59,14 +50,12 @@ def clean_price(text: str) -> float:
 def scrape_flipkart(page, url):
     title = "Flipkart Product"
     price = 0.0
-    offers = []
     clean_url = url.split("?")[0] if "?" in url else url
 
     try:
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
 
-        # Close login dialog
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -75,14 +64,12 @@ def scrape_flipkart(page, url):
                 except Exception:
                     pass
 
-        # Extract title
         for t_sel in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
             elem = page.locator(t_sel).first
             if elem.count() > 0 and elem.inner_text().strip():
                 title = elem.inner_text().strip()
                 break
 
-        # Extract price
         for p_sel in ["div.Nx9bqj.CxhGGd", "div.Nx9bqj", "div._30jeq3._16Jk6d", "div._30jeq3"]:
             p_elem = page.locator(p_sel).first
             if p_elem.count() > 0:
@@ -96,21 +83,14 @@ def scrape_flipkart(page, url):
             if match:
                 price = float(match.group(1))
 
-        # Offers
-        offer_elements = page.locator("li._16e7Wv, div._27r9r0")
-        for i in range(min(offer_elements.count(), 3)):
-            t = offer_elements.nth(i).inner_text().strip()
-            if t:
-                offers.append(t.replace("T&C", "").strip())
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
 
-    return title, price, offers
+    return title, price
 
 def scrape_amazon(page, url):
     title = "Amazon Product"
     price = 0.0
-    offers = []
     clean_url = url.split("?")[0] if "?" in url else url
 
     try:
@@ -125,132 +105,126 @@ def scrape_amazon(page, url):
                 if val > 0:
                     price = val
                     break
-
-        offer_boxes = page.locator("#itembox-InstantBankDiscount, .offers-items")
-        for i in range(min(offer_boxes.count(), 3)):
-            t = offer_boxes.nth(i).inner_text().strip()
-            if t:
-                offers.append(t)
     except Exception as e:
         print(f"Scrape error (Amazon): {e}")
 
-    return title, price, offers
+    return title, price
 
 def scrape_item(page, url):
     if "flipkart.com" in url:
         return "Flipkart", *scrape_flipkart(page, url)
     return "Amazon", *scrape_amazon(page, url)
 
-def process_telegram_commands(page, products):
-    updates = get_telegram_updates()
-    if not updates:
+def get_incoming_command():
+    event_path = os.getenv("GITHUB_EVENT_PATH")
+    if not event_path or not os.path.exists(event_path):
+        return None, None
+    try:
+        with open(event_path, "r") as f:
+            data = json.load(f)
+            client_payload = data.get("client_payload", {})
+            return str(client_payload.get("chat_id", "")), client_payload.get("text", "")
+    except Exception:
+        return None, None
+
+def process_command(page, products):
+    sender_id, text = get_incoming_command()
+    if not text:
         return products, False
 
-    modified = False
-    latest_update_id = 0
+    if sender_id and CHAT_ID and sender_id != CHAT_ID:
+        print(f"Ignored unauthorized chat: {sender_id}")
+        return products, False
 
-    for upd in updates:
-        latest_update_id = upd["update_id"]
-        msg = upd.get("message", {})
-        sender_id = str(msg.get("chat", {}).get("id", "")).strip()
-        text = msg.get("text", "").strip()
+    parts = text.strip().split()
+    if not parts:
+        return products, False
+    cmd = parts[0].lower()
 
-        if sender_id != CHAT_ID or not text:
-            continue
+    if cmd == "/add" and len(parts) >= 3:
+        raw_url = parts[1]
+        try:
+            target_p = float(parts[2])
+        except ValueError:
+            send_telegram("❌ Target price must be a number. Example:\n`/add https://... 1500`")
+            return products, False
 
-        parts = text.split()
-        cmd = parts[0].lower()
+        send_telegram("🔍 Analyzing product link...")
+        platform, title, price = scrape_item(page, raw_url)
+        clean_url = raw_url.split("?")[0]
 
-        # /add <url> <target>
-        if cmd == "/add" and len(parts) >= 3:
-            raw_url = parts[1]
-            try:
-                target_p = float(parts[2])
-            except ValueError:
-                send_telegram("❌ Target price must be a number. Example:\n`/add https://... 1500`")
-                continue
+        new_item = {
+            "id": len(products) + 1,
+            "url": clean_url,
+            "platform": platform,
+            "title": title[:60],
+            "last_price": price,
+            "target_price": target_p
+        }
+        products.append(new_item)
+        clean_title = escape_markdown(new_item['title'])
+        send_telegram(
+            f"✅ *Added to Watchlist!*\n\n"
+            f"📦 *Product:* {clean_title}\n"
+            f"🏷 *Current Price:* ₹{price:,.0f}\n"
+            f"🎯 *Alert Target:* ₹{target_p:,.0f}\n"
+            f"🏬 *Platform:* {platform}"
+        )
+        return products, True
 
-            send_telegram("🔍 Analyzing product link...")
-            platform, title, price, _ = scrape_item(page, raw_url)
-            clean_url = raw_url.split("?")[0]
+    elif cmd == "/list":
+        if not products:
+            send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
+        else:
+            lines = ["📋 *Current Tracked Items:*"]
+            for i, p in enumerate(products, 1):
+                p["id"] = i
+                safe_title = escape_markdown(p['title'])
+                lines.append(
+                    f"*{i}. [{p['platform']}]* {safe_title}\n"
+                    f"   • Last Recorded Price: ₹{p['last_price']:,.0f}\n"
+                    f"   • Target Alert: ₹{p['target_price']:,.0f}\n"
+                    f"   • [View Product]({p['url']})"
+                )
+            send_telegram("\n\n".join(lines))
+        return products, False
 
-            new_item = {
-                "id": len(products) + 1,
-                "url": clean_url,
-                "platform": platform,
-                "title": title[:60],
-                "last_price": price,
-                "target_price": target_p
-            }
-            products.append(new_item)
-            modified = True
-
-            clean_title = escape_markdown(new_item['title'])
-            send_telegram(
-                f"✅ *Added to Watchlist!*\n\n"
-                f"📦 *Product:* {clean_title}\n"
-                f"🏷 *Current Price:* ₹{price:,.0f}\n"
-                f"🎯 *Alert Target:* ₹{target_p:,.0f}\n"
-                f"🏬 *Platform:* {platform}"
-            )
-
-        # /list
-        elif cmd == "/list":
-            if not products:
-                send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
+    elif cmd == "/remove" and len(parts) >= 2:
+        try:
+            idx = int(parts[1]) - 1
+            if 0 <= idx < len(products):
+                removed = products.pop(idx)
+                safe_title = escape_markdown(removed['title'])
+                send_telegram(f"🗑 Removed *{safe_title}* from alert list.")
+                return products, True
             else:
-                lines = ["📋 *Current Tracked Items:*"]
-                for i, p in enumerate(products, 1):
-                    p["id"] = i
-                    safe_title = escape_markdown(p['title'])
-                    lines.append(
-                        f"*{i}. [{p['platform']}]* {safe_title}\n"
-                        f"   • Last Recorded Price: ₹{p['last_price']:,.0f}\n"
-                        f"   • Target Alert: ₹{p['target_price']:,.0f}\n"
-                        f"   • [View Product]({p['url']})"
-                    )
-                send_telegram("\n\n".join(lines))
+                send_telegram("❌ Item number not found in `/list`.")
+        except ValueError:
+            send_telegram("❌ Please provide an index number. Example: `/remove 1`")
+        return products, False
 
-        # /remove <number>
-        elif cmd == "/remove" and len(parts) >= 2:
-            try:
-                idx = int(parts[1]) - 1
-                if 0 <= idx < len(products):
-                    removed = products.pop(idx)
-                    modified = True
-                    safe_title = escape_markdown(removed['title'])
-                    send_telegram(f"🗑 Removed *{safe_title}* from alert list.")
-                else:
-                    send_telegram("❌ Item number not found in `/list`.")
-            except ValueError:
-                send_telegram("❌ Please provide a valid index number. Example: `/remove 1`")
+    elif cmd in ["/help", "/start"]:
+        send_telegram(
+            "🤖 *Price Tracker Bot Commands:*\n\n"
+            "• `/add <url> <target>` - Track a product\n"
+            "• `/list` - View watchlist status\n"
+            "• `/remove <num>` - Delete product\n\n"
+            "_Automated checks run every 4 hours._"
+        )
+        return products, False
 
-        # /help or /start
-        elif cmd in ["/help", "/start"]:
-            send_telegram(
-                "🤖 *Price Tracker Bot Commands:*\n\n"
-                "• `/add <url> <target>` - Track a product\n"
-                "• `/list` - View watchlist status\n"
-                "• `/remove <num>` - Delete product from watchlist\n\n"
-                "_Automated checks run every 4 hours._"
-            )
-
-    if latest_update_id > 0:
-        get_telegram_updates(offset=latest_update_id + 1)
-
-    return products, modified
+    return products, False
 
 def check_price_drops(page, products):
     modified = False
     for item in products:
-        platform, title, current_price, offers = scrape_item(page, item["url"])
+        platform, title, current_price = scrape_item(page, item["url"])
         if current_price <= 0:
             continue
 
         prev_price = item.get("last_price", 0.0)
         target = item.get("target_price", 0.0)
 
-        # Drop detection with 'From -> To' formatting
         if current_price < prev_price and prev_price > 0:
             drop_diff = prev_price - current_price
             send_telegram(
@@ -262,7 +236,6 @@ def check_price_drops(page, products):
                 f"[Open Deal on {platform}]({item['url']})"
             )
 
-        # Target hit notification
         if current_price <= target and prev_price > target:
             send_telegram(
                 f"🎯 *Target Price Reached!*\n\n"
@@ -295,16 +268,14 @@ def main():
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
-        # 1. Process instant Telegram messages
-        products, modified_cmds = process_telegram_commands(page, products)
-
-        # 2. Check price updates on all items
-        products, modified_prices = check_price_drops(page, products)
+        products, mod_cmd = process_command(page, products)
+        products, mod_price = check_price_drops(page, products)
 
         browser.close()
 
-    if modified_cmds or modified_prices:
+    if mod_cmd or mod_price:
         save_products(products)
+        print("Updated products.json.")
 
 if __name__ == "__main__":
     main()
