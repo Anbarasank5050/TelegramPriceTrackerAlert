@@ -16,14 +16,6 @@
     "target_price": 1000.0
   },
   {
-    "id": 4,
-    "url": "https://amzn.in/d/0iVxseVW",
-    "platform": "Amazon",
-    "title": "Amazon Product",
-    "last_price": 0.0,
-    "target_price": 1100.0
-  },
-  {
     "id": 5,
     "url": "https://dl.flipkart.com/s/IYo0i5NNNN",
     "platform": "Flipkart",
