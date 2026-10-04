@@ -30,5 +30,13 @@
     "title": "Amazon Product",
     "last_price": 0.0,
     "target_price": 1100.0
+  },
+  {
+    "id": 5,
+    "url": "https://dl.flipkart.com/s/IYo0i5NNNN",
+    "platform": "Flipkart",
+    "title": "Samsung Galaxy Watch7 44mm LTE (Green Strap, 44)",
+    "last_price": 15999.0,
+    "target_price": 15500.0
   }
 ]
