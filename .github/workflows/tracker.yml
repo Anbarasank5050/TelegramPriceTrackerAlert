@@ -2,10 +2,12 @@ name: Price Checker Bot
 
 on:
   schedule:
-    # Runs every 2 hours automatically in the cloud
-    - cron: '0 */2 * * *'
-  # Enables the manual test button in GitHub
+    # Runs every 30 minutes in the background
+    - cron: '*/30 * * * *'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   check-deals:
@@ -30,3 +32,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python tracker.py
+
+      - name: Commit & Push updated products.json
+        run: |
+          git config --global user.name "PriceTrackerBot"
+          git config --global user.email "bot@github-actions.internal"
+          git add products.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update tracked prices [skip ci]" && git push)
