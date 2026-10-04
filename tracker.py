@@ -7,7 +7,7 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 # ----------------- CONFIGURATION -----------------
-TARGET_PRICE = 20000.0  # Enter your target budget in ₹
+TARGET_PRICE = 999999.0  # Enter your target budget in ₹
 PRODUCT_URL = "https://www.amazon.in/dp/B0CX21C26S"  # Paste your Amazon product link
 # -------------------------------------------------
 
