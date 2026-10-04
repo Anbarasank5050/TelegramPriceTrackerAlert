@@ -10,7 +10,6 @@ CHAT_ID = str(RAW_CHAT_ID).strip().replace('"', '').replace("'", "")
 DB_FILE = "products.json"
 
 def escape_markdown(text: str) -> str:
-    """Escapes special characters to ensure Telegram Markdown never fails."""
     escape_chars = r"_*`[]()"
     return re.sub(r"([%s])" % re.escape(escape_chars), r"\\\1", str(text))
 
@@ -28,8 +27,6 @@ def send_telegram(text: str):
     try:
         res = requests.post(url, json=payload, timeout=20)
         print(f"Telegram status: {res.status_code}")
-        if res.status_code != 200:
-            print(f"Telegram error: {res.text}")
     except Exception as e:
         print(f"Failed to send Telegram message: {e}")
 
@@ -50,7 +47,6 @@ def clean_price(text: str) -> float:
     if not text:
         return 0.0
     cleaned = re.sub(r"[^\d.]", "", text).rstrip(".")
-    # If multiple decimal points exist, take the first valid number
     if cleaned.count(".") > 1:
         parts = cleaned.split(".")
         cleaned = f"{parts[0]}.{parts[1]}"
@@ -69,7 +65,6 @@ def scrape_flipkart(page, url):
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3000)
 
-        # Dismiss login popup if present
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -78,14 +73,12 @@ def scrape_flipkart(page, url):
                 except Exception:
                     pass
 
-        # Product Title
         for t_sel in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
             elem = page.locator(t_sel).first
             if elem.count() > 0 and elem.inner_text().strip():
                 title = elem.inner_text().strip()
                 break
 
-        # Price elements
         for p_sel in ["div.Nx9bqj.CxhGGd", "div.Nx9bqj", "div._30jeq3._16Jk6d", "div._30jeq3"]:
             p_elem = page.locator(p_sel).first
             if p_elem.count() > 0:
@@ -99,7 +92,6 @@ def scrape_flipkart(page, url):
             if match:
                 price = float(match.group(1))
 
-        # Offers
         offer_elements = page.locator("li._16e7Wv, div._27r9r0, span.row._2pd1vg")
         for i in range(min(offer_elements.count(), 2)):
             t = offer_elements.nth(i).inner_text().strip()
@@ -114,28 +106,32 @@ def scrape_amazon(page, url):
     title = "Amazon Product"
     price = 0.0
     offers = []
-    clean_url = url.split("?")[0] if "?" in url else url
 
     try:
-        # Load Amazon product page and give dynamic pricing scripts time to hydrate
-        page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
+        # Navigate and wait until redirects settle
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        
+        # If redirected from amzn.in, wait for the actual product page URL
+        if "amzn.in" in url:
+            page.wait_for_url(lambda u: "amazon.in" in u and "amzn.in" not in u, timeout=15000)
+
         page.wait_for_timeout(3500)
 
-        # Detect robot challenge / CAPTCHA
+        # Handle Amazon CAPTCHA if prompted
         if "captcha" in page.url.lower() or "Robot Check" in page.title() or page.locator("form[action*='validateCaptcha']").count() > 0:
-            print("Amazon presented CAPTCHA, attempting reload with delay...")
+            print("Amazon CAPTCHA detected, retrying...")
             page.wait_for_timeout(2000)
             page.reload(wait_until="domcontentloaded", timeout=45000)
             page.wait_for_timeout(3000)
 
         # 1. Product Title
-        for t_sel in ["#productTitle", "#title span", "h1#title"]:
+        for t_sel in ["#productTitle", "#title span", "h1#title", "#title"]:
             elem = page.locator(t_sel).first
             if elem.count() > 0 and elem.inner_text().strip():
                 title = elem.inner_text().strip()
                 break
 
-        # 2. Multi-tier Price Selectors (Matches all modern Amazon India variants)
+        # 2. Selectors for Price
         price_selectors = [
             "#corePriceDisplay_desktop_feature_div .priceToPay span.a-offscreen",
             "#corePrice_desktop .priceToPay span.a-offscreen",
@@ -160,7 +156,7 @@ def scrape_amazon(page, url):
                     price = val
                     break
 
-        # 3. Fallback: Search Amazon's internal JSON-LD / Twister state
+        # 3. Fallback: Search regex across page source
         if price == 0.0:
             content = page.content()
             patterns = [
@@ -177,24 +173,28 @@ def scrape_amazon(page, url):
                         price = val
                         break
 
-        # 4. Extract active bank / card discount offers
+        # 4. Bank Discount Offers
         offer_boxes = page.locator("#itembox-InstantBankDiscount, .offers-items, #sopp_feature_div, .bank-offers")
         for i in range(min(offer_boxes.count(), 2)):
             t = offer_boxes.nth(i).inner_text().strip()
             if t:
-                # Clean multiple lines inside card box into single readable string
                 single_line = " ".join(t.split())
                 offers.append(single_line)
 
     except Exception as e:
         print(f"Scrape error (Amazon): {e}")
 
-    return title, price, offers
+    # Return the final redirected landing URL along with details
+    final_url = page.url.split("?")[0] if page.url else url
+    return title, price, offers, final_url
 
 def scrape_item(page, url):
     if "flipkart.com" in url:
-        return "Flipkart", *scrape_flipkart(page, url)
-    return "Amazon", *scrape_amazon(page, url)
+        title, price, offers = scrape_flipkart(page, url)
+        return "Flipkart", title, price, offers, url.split("?")[0]
+    else:
+        title, price, offers, final_url = scrape_amazon(page, url)
+        return "Amazon", title, price, offers, final_url
 
 def get_incoming_command():
     event_path = os.getenv("GITHUB_EVENT_PATH")
@@ -222,7 +222,6 @@ def process_command(page, products):
         return products, False, False
     cmd = parts[0].lower()
 
-    # /add <url> <target_price>
     if cmd == "/add" and len(parts) >= 3:
         raw_url = parts[1]
         try:
@@ -231,13 +230,12 @@ def process_command(page, products):
             send_telegram("❌ Target price must be a number. Example:\n`/add https://... 1500`")
             return products, False, True
 
-        send_telegram("🔍 Analyzing product and checking current price...")
-        platform, title, price, offers = scrape_item(page, raw_url)
-        clean_url = raw_url.split("?")[0]
+        send_telegram("🔍 Resolving product link and fetching price...")
+        platform, title, price, offers, resolved_url = scrape_item(page, raw_url)
 
         new_item = {
             "id": len(products) + 1,
-            "url": clean_url,
+            "url": resolved_url,
             "platform": platform,
             "title": title[:65],
             "last_price": price,
@@ -264,7 +262,6 @@ def process_command(page, products):
         )
         return products, True, True
 
-    # /list: View current watchlist
     elif cmd == "/list":
         if not products:
             send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
@@ -283,7 +280,6 @@ def process_command(page, products):
             send_telegram("\n\n".join(lines))
         return products, False, True
 
-    # /status or /update: Live audit across all items
     elif cmd in ["/status", "/update", "/check"]:
         if not products:
             send_telegram("📋 Watchlist is empty. Add a product first using `/add`.")
@@ -294,7 +290,7 @@ def process_command(page, products):
         db_modified = False
 
         for i, item in enumerate(products, 1):
-            platform, title, current_price, offers = scrape_item(page, item["url"])
+            platform, title, current_price, offers, _ = scrape_item(page, item["url"])
             prev_price = item.get("last_price", 0.0)
             target = item.get("target_price", 0.0)
             clean_title = escape_markdown(title[:55])
@@ -324,7 +320,6 @@ def process_command(page, products):
         send_telegram("\n\n".join(lines))
         return products, db_modified, True
 
-    # /remove <number>
     elif cmd == "/remove" and len(parts) >= 2:
         try:
             idx = int(parts[1]) - 1
@@ -339,7 +334,6 @@ def process_command(page, products):
             send_telegram("❌ Please provide a valid index number. Example: `/remove 1`")
         return products, False, True
 
-    # /help or /start
     elif cmd in ["/help", "/start"]:
         send_telegram(
             "🤖 *Deal Tracker Bot Commands:*\n\n"
@@ -354,19 +348,17 @@ def process_command(page, products):
     return products, False, False
 
 def check_routine_price_drops(page, products):
-    """Routine scheduled check (runs every 4 hours)."""
     modified = False
     alerts_triggered = 0
 
     for item in products:
-        platform, title, current_price, offers = scrape_item(page, item["url"])
+        platform, title, current_price, offers, _ = scrape_item(page, item["url"])
         if current_price <= 0:
             continue
 
         prev_price = item.get("last_price", 0.0)
         target = item.get("target_price", 0.0)
 
-        # 1. Target hit alert
         if current_price <= target and prev_price > target:
             alerts_triggered += 1
             send_telegram(
@@ -378,8 +370,6 @@ def check_routine_price_drops(page, products):
                 f"🟢 *BUY RECOMMENDATION*: This product is at or below your target price!\n\n"
                 f"[Buy Now on {platform}]({item['url']})"
             )
-
-        # 2. Price drop alert (even if above target)
         elif current_price < prev_price and prev_price > 0:
             alerts_triggered += 1
             drop_diff = prev_price - current_price
@@ -396,7 +386,6 @@ def check_routine_price_drops(page, products):
             item["last_price"] = current_price
             modified = True
 
-    # If no price drops occurred across the watchlist, send a quiet summary update
     if alerts_triggered == 0 and len(products) > 0:
         send_telegram("ℹ *Routine 4-Hour Check Complete*: All tracked items checked. No price drops detected.")
 
@@ -431,10 +420,8 @@ def main():
         page = context.new_page()
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
-        # Process on-demand webhook command first (e.g. /add, /status, /list)
         products, mod_cmd, command_handled = process_command(page, products)
 
-        # If it was an automated 4-hour scheduled run (no on-demand command), run the routine checker
         mod_routine = False
         if not command_handled and products:
             products, mod_routine = check_routine_price_drops(page, products)
