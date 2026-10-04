@@ -3,7 +3,7 @@ name: Price Checker Bot
 on:
   schedule:
     # Runs automatically every 4 hours
-    - cron: '0 */4 * * *'
+    - cron: '35 2,6,10,14,18,22 * * *'
   # Allows the Telegram webhook to trigger this workflow instantly
   repository_dispatch:
     types: [telegram_trigger]
