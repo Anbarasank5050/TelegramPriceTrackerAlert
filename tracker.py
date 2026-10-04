@@ -87,7 +87,7 @@ def scrape_flipkart(page, url):
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(3500)
 
-        # 1. Close login dialog if present
+        # 1. Close login popup
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -103,7 +103,7 @@ def scrape_flipkart(page, url):
                 title = elem.inner_text().strip()
                 break
 
-        # 3. Base Selling Price
+        # 3. Base Selling Price (Avoids conditional "WOW Deal" exchange pricing)
         for p_sel in [
             "div.Nx9bqj.CxhGGd",
             "div._30jeq3._16Jk6d",
@@ -124,65 +124,78 @@ def scrape_flipkart(page, url):
 
         # 4. Out of Stock Detection
         notify_btn = page.locator("button:has-text('Notify Me'), div:has-text('Notify Me')")
-        if notify_btn.count() > 0:
+        body_text = page.locator("body").inner_text()
+        if notify_btn.count() > 0 or "Notify Me" in body_text:
             in_stock = False
-        else:
-            page_text = page.locator("body").inner_text()
-            if "Currently Out of Stock" in page_text or "Sold Out" in page_text:
-                in_stock = False
+        elif "Currently Out of Stock" in body_text or "Sold Out" in body_text:
+            in_stock = False
 
-        # 5. Precise Flipkart Bank Card Extraction
-        # Strategy A: Target individual bank deal cards in modern carousel UI
-        # Locate the container right after "Bank offers" header
-        bank_header = page.locator("text='Bank offers'").first
-        if bank_header.count() > 0:
-            parent_container = bank_header.locator("xpath=./ancestor::div[contains(@class, 'col') or contains(@class, 'row') or string-length() > 20][1]")
-            card_boxes = parent_container.locator("div:has-text('off')")
+        # 5. Comprehensive Flipkart Bank & EMI Offers Extraction
+        # --- PART A: Bank Offers Cards (Axis, ICICI, SBI, etc.) ---
+        if "Bank offers" in body_text:
+            after_bank = body_text.split("Bank offers", 1)[1]
+            delims = ["EMI offers", "Instant loan offers", "Apply for Card", "Exchange offer", "Specifications"]
+            min_idx = len(after_bank)
+            for d in delims:
+                idx = after_bank.find(d)
+                if idx != -1 and idx < min_idx:
+                    min_idx = idx
+            bank_chunk = after_bank[:min_idx]
+            clean_bank_chunk = re.sub(r'\s+', ' ', bank_chunk).replace("Apply", "").replace("Best value for you", "").replace(">", "")
             
-            for i in range(min(card_boxes.count(), 8)):
-                raw = card_boxes.nth(i).inner_text().strip()
-                lines = [re.sub(r"\s+", " ", l).strip() for l in raw.split("\n") if l.strip()]
-                # Reconstruct cards that have "₹... off" + Bank Name + Card type
-                combined = " ".join(lines)
-                combined = combined.replace("Apply", "").replace("Best value for you", "").replace("T&C", "").strip()
-                
-                # Extract clean matches like "₹1,500 off Axis Credit Card" or "₹1,750 off ICICI Credit Card"
-                match = re.search(r'(₹[0-9,]+\s*off\s*(?:on\s*)?[A-Za-z ]+?(?:Credit|Debit)?\s*Card)', combined, re.IGNORECASE)
-                if match:
-                    formatted = match.group(1).strip()
-                    if formatted not in offers and len(formatted) > 10:
-                        offers.append(formatted)
+            # Match all cards e.g. "₹1,500 off Axis Credit Card", "₹1,750 off ICICI Credit Card"
+            bank_matches = re.findall(
+                r'(₹[0-9,]+\s*off\s+[A-Za-z0-9 ]+?\s*(?:Credit|Debit)?\s*Card)',
+                clean_bank_chunk,
+                re.IGNORECASE
+            )
+            for bm in bank_matches:
+                clean_bm = re.sub(r'\s+', ' ', bm).strip()
+                if clean_bm not in offers and len(clean_bm) > 10:
+                    offers.append(clean_bm)
 
-        # Strategy B: DOM Locators for classic bulleted offers list
+        # --- PART B: EMI Offers Cards ---
+        if "EMI offers" in body_text:
+            after_emi = body_text.split("EMI offers", 1)[1]
+            delims = ["Instant loan offers", "Apply for Card", "Exchange offer", "Specifications", "Ratings & Reviews"]
+            min_idx = len(after_emi)
+            for d in delims:
+                idx = after_emi.find(d)
+                if idx != -1 and idx < min_idx:
+                    min_idx = idx
+            emi_chunk = after_emi[:min_idx]
+            clean_emi_chunk = re.sub(r'\s+', ' ', emi_chunk).replace("Apply", "").replace("Best value for you", "").replace(">", "")
+
+            # Match patterns like: "₹4,928/m (3 mont... ICICI Bank Credit Card • ₹1,600 off"
+            emi_matches = re.findall(
+                r'(₹[0-9,]+/m[^\>•]+?(?:Credit Card|Debit Card|Bank)[^\>•]+?[•-]?\s*(?:₹[0-9,]+\s*off|No Cost EMI))',
+                clean_emi_chunk,
+                re.IGNORECASE
+            )
+            for em in emi_matches:
+                clean_em = re.sub(r'\s+', ' ', em).strip()
+                # Clean up ugly ellipsis e.g. "(3 mont..." -> "(3 months)"
+                clean_em = re.sub(r'\((\d+)\s*mont[^\)]*\)', r'(\1m)', clean_em)
+                if clean_em not in offers and len(clean_em) > 12:
+                    offers.append(f"EMI: {clean_em}")
+
+        # --- PART C: Fallback to Classic Flipkart Bullet Offers ---
         if not offers:
             bullet_items = page.locator("li._16e7Wv, div._27r9r0, span.row._2pd1vg")
-            for i in range(min(bullet_items.count(), 4)):
+            for i in range(min(bullet_items.count(), 5)):
                 txt = bullet_items.nth(i).inner_text().strip()
                 clean_txt = re.sub(r"\s+", " ", txt).replace("T&C", "").replace("View Plans", "").strip()
                 if "bank offer" in clean_txt.lower() or "off" in clean_txt.lower():
                     if clean_txt not in offers and len(clean_txt) > 15:
                         offers.append(clean_txt)
 
-        # Strategy C: Full Regex Sweep on HTML Source
-        if not offers:
-            html = page.content()
-            raw_matches = re.findall(r'(₹[0-9,]+\s*off\s*(?:on\s*)?[A-Za-z ]+?(?:Credit|Debit)?\s*Card)', html, re.IGNORECASE)
-            for rm in raw_matches:
-                clean_rm = re.sub(r"\s+", " ", rm).strip()
-                # Exclude dummy/generic labels
-                if clean_rm not in offers and "bank offers" not in clean_rm.lower():
-                    offers.append(clean_rm)
-                if len(offers) >= 3:
-                    break
-
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
 
-    # Remove generic labels if any slipped through
+    # Exclude dummy section titles
     cleaned_final_offers = [
         o for o in offers 
         if o.lower() not in ["bank offers", "credit card • cashback", "emi offers", "instant loan offers"]
-        and len(o) > 10
     ]
 
     return title, price, cleaned_final_offers, in_stock, clean_url
@@ -299,10 +312,10 @@ def scrape_item(page, url):
 def format_offers_block(offers):
     if not offers:
         return ""
-    top_offers = offers[:3]
-    lines = ["\n💳 *Bank & Card Offers:*"]
-    for off in top_offers:
-        clean_off = escape_markdown(off[:90])
+    # Display up to 6 offers to capture both direct bank discounts and EMI deals
+    lines = ["\n💳 *Bank & EMI Offers:*"]
+    for off in offers[:6]:
+        clean_off = escape_markdown(off.strip()[:100])
         lines.append(f"   • {clean_off}")
     return "\n".join(lines)
 
@@ -402,7 +415,7 @@ def process_command(page, products):
             send_telegram("📋 Watchlist is empty. Add a product first using `/add`.")
             return products, False, True
 
-        send_telegram("🔄 *Checking live prices, stock & bank offers across all items...*")
+        send_telegram("🔄 *Checking live prices, stock & all bank offers...*")
         lines = ["📊 *Live Watchlist Status & Bank Deals:*\n"]
         db_modified = False
 
