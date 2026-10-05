@@ -194,44 +194,44 @@ def scrape_flipkart(page, url):
                         break
 
         # 6. EMI Offers
-        if "EMI offers" in body_text:
-            emi_section = body_text.split("EMI offers", 1)[1]
-            for stop in ["Instant loan", "Apply for Card", "Exchange offer", "Specifications", "Ratings"]:
-                if stop in emi_section:
-                    emi_section = emi_section.split(stop, 1)[0]
-            clean_emi = re.sub(r'\s+', ' ', emi_section)
+        # if "EMI offers" in body_text:
+        #     emi_section = body_text.split("EMI offers", 1)[1]
+        #     for stop in ["Instant loan", "Apply for Card", "Exchange offer", "Specifications", "Ratings"]:
+        #         if stop in emi_section:
+        #             emi_section = emi_section.split(stop, 1)[0]
+        #     clean_emi = re.sub(r'\s+', ' ', emi_section)
 
-            emi_matches = re.findall(
-                r'(₹\s*[0-9,]+\s*/m)[\s\S]{1,60}?([A-Za-z0-9 ]+?Bank)[\s\S]{1,60}?(₹\s*[0-9,]+\s*off)',
-                clean_emi,
-                re.IGNORECASE
-            )
-            for rate, bank, off in emi_matches:
-                clean_rate = rate.replace(" ", "")
-                clean_off = off.strip()
-                clean_bank = bank.replace("Apply", "").strip()
-                offers.append(f"EMI: {clean_off} on {clean_bank} ({clean_rate})")
+        #     emi_matches = re.findall(
+        #         r'(₹\s*[0-9,]+\s*/m)[\s\S]{1,60}?([A-Za-z0-9 ]+?Bank)[\s\S]{1,60}?(₹\s*[0-9,]+\s*off)',
+        #         clean_emi,
+        #         re.IGNORECASE
+        #     )
+        #     for rate, bank, off in emi_matches:
+        #         clean_rate = rate.replace(" ", "")
+        #         clean_off = off.strip()
+        #         clean_bank = bank.replace("Apply", "").strip()
+        #         offers.append(f"EMI: {clean_off} on {clean_bank} ({clean_rate})")
 
-        # 7. Standard Bank Offers
-        if "Bank offers" in body_text:
-            bank_section = body_text.split("Bank offers", 1)[1]
-            for stop in ["EMI offers", "Instant loan", "Apply for Card", "Exchange offer", "Specifications"]:
-                if stop in bank_section:
-                    bank_section = bank_section.split(stop, 1)[0]
-            clean_bank = re.sub(r'\s+', ' ', bank_section).replace("Apply", "").replace("Best value for you", "")
+        # # 7. Standard Bank Offers
+        # if "Bank offers" in body_text:
+        #     bank_section = body_text.split("Bank offers", 1)[1]
+        #     for stop in ["EMI offers", "Instant loan", "Apply for Card", "Exchange offer", "Specifications"]:
+        #         if stop in bank_section:
+        #             bank_section = bank_section.split(stop, 1)[0]
+        #     clean_bank = re.sub(r'\s+', ' ', bank_section).replace("Apply", "").replace("Best value for you", "")
             
-            bank_matches = re.findall(
-                r'(₹\s*[0-9,]+(?:\s*off)?)\s+([A-Za-z0-9 ]+?(?:Credit Card|Debit Card|UPI|Cashback|Bank|SBI|Axis|ICICI)[^•\n\>]*)',
-                clean_bank,
-                re.IGNORECASE
-            )
-            for off, bank in bank_matches:
-                clean_o = off.strip()
-                if not clean_o.lower().endswith("off"):
-                    clean_o += " off"
-                clean_b = bank.strip()
-                if len(clean_b) > 2 and clean_b.lower() not in ["upi", "bank"]:
-                    offers.append(f"{clean_o} on {clean_b}")
+        #     bank_matches = re.findall(
+        #         r'(₹\s*[0-9,]+(?:\s*off)?)\s+([A-Za-z0-9 ]+?(?:Credit Card|Debit Card|UPI|Cashback|Bank|SBI|Axis|ICICI)[^•\n\>]*)',
+        #         clean_bank,
+        #         re.IGNORECASE
+        #     )
+        #     for off, bank in bank_matches:
+        #         clean_o = off.strip()
+        #         if not clean_o.lower().endswith("off"):
+        #             clean_o += " off"
+        #         clean_b = bank.strip()
+        #         if len(clean_b) > 2 and clean_b.lower() not in ["upi", "bank"]:
+        #             offers.append(f"{clean_o} on {clean_b}")
 
     except Exception as e:
         print(f"Scrape error (Flipkart): {e}")
