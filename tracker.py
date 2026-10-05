@@ -6,28 +6,28 @@ from playwright.sync_api import sync_playwright
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 RAW_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-CHAT_ID = str(RAW_CHAT_ID).strip().replace('"', '').replace("'", "")
+DEFAULT_CHAT_ID = str(RAW_CHAT_ID).strip().replace('"', '').replace("'", "")
 DB_FILE = "products.json"
 
 def escape_markdown(text: str) -> str:
-    """Escapes markdown characters to prevent formatting errors in Telegram."""
     escape_chars = r"_*`[]()"
     return re.sub(r"([%s])" % re.escape(escape_chars), r"\\\1", str(text))
 
-def send_telegram(text: str):
-    if not BOT_TOKEN or not CHAT_ID:
-        print("Missing Telegram credentials!")
+def send_telegram(text: str, target_chat_id: str = None):
+    chat = str(target_chat_id).strip() if target_chat_id else DEFAULT_CHAT_ID
+    if not BOT_TOKEN or not chat:
+        print("Missing Telegram bot token or chat ID!")
         return
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
-        "chat_id": CHAT_ID,
+        "chat_id": chat,
         "text": text,
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
     try:
         res = requests.post(url, json=payload, timeout=20)
-        print(f"Telegram status: {res.status_code}")
+        print(f"Telegram status: {res.status_code} sent to {chat}")
         if res.status_code != 200:
             print(f"Telegram error response: {res.text}")
     except Exception as e:
@@ -69,7 +69,6 @@ def resolve_url(url: str) -> str:
         return url
 
 def clean_flipkart_url(url: str) -> str:
-    """Preserves essential variant parameters like pid and lid while dropping analytics noise."""
     if "dl.flipkart.com" in url or "fkrt.it" in url:
         return resolve_url(url)
     return url
@@ -123,7 +122,7 @@ def scrape_flipkart(page, url):
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(2500)
 
-        # 1. Dismiss initial popups
+        # 1. Close login popup
         for close_sel in ["button._2KpZ6l._2doB4z", "span._30XB9F", "button.QqFHMw"]:
             if page.locator(close_sel).count() > 0:
                 try:
@@ -132,8 +131,8 @@ def scrape_flipkart(page, url):
                 except Exception:
                     pass
 
-        # 2. Scroll to load lazy UI elements
-        page.mouse.wheel(0, 500)
+        # 2. Scroll to hydrate price and offers
+        page.mouse.wheel(0, 450)
         page.wait_for_timeout(2000)
 
         # 3. Product Title
@@ -143,15 +142,26 @@ def scrape_flipkart(page, url):
                 title = elem.inner_text().strip()
                 break
 
-        # 4. Product Selling Price
-        for p_sel in [
+        # 4. Out of Stock Detection
+        body_text = page.locator("body").inner_text()
+        notify_btn = page.locator("button:has-text('Notify Me'), div:has-text('Notify Me')")
+        if notify_btn.count() > 0 or "Notify Me" in body_text:
+            in_stock = False
+        elif "Currently Out of Stock" in body_text or "Sold Out" in body_text:
+            in_stock = False
+
+        # 5. Extract Price (Multi-stage fallback)
+        price_selectors = [
             "div.Nx9bqj.CxhGGd",
             "div.Nx9bqj",
             "div._30jeq3._16Jk6d",
             "div._30jeq3",
             "div.hl05eU div.Nx9bqj",
-            "div.CxhGGd"
-        ]:
+            "div.CxhGGd",
+            "div._25b18c div.Nx9bqj",
+            "div._25b18c div._30jeq3"
+        ]
+        for p_sel in price_selectors:
             elem = page.locator(p_sel).first
             if elem.count() > 0:
                 val = clean_price(elem.inner_text())
@@ -159,26 +169,31 @@ def scrape_flipkart(page, url):
                     price = val
                     break
 
-        body_text = page.locator("body").inner_text()
-
+        # Fallback A: Search body for "₹...,... " next to MRP or Buy now
         if price == 0.0:
             m_bn = re.search(r'Buy now\s*(?:at)?\s*₹\s*([0-9,]+)', body_text, re.IGNORECASE)
             if m_bn:
                 price = clean_price(m_bn.group(1))
 
+        # Fallback B: Deep JSON-LD / Redux State search
         if price == 0.0:
-            m_json = re.search(r'"price":\s*(\d+)', page.content())
-            if m_json:
-                price = float(m_json.group(1))
+            html = page.content()
+            patterns = [
+                r'"sellingPrice":\s*(\d+)',
+                r'"finalPrice":\s*(\d+)',
+                r'"specialPrice":\s*(\d+)',
+                r'"price":\s*(\d+)',
+                r'"value":\s*(\d+)[^}]*?"currency":\s*"INR"'
+            ]
+            for pat in patterns:
+                m = re.search(pat, html)
+                if m:
+                    val = float(m.group(1))
+                    if val > 100:
+                        price = val
+                        break
 
-        # 5. Out of Stock Detection
-        notify_btn = page.locator("button:has-text('Notify Me'), div:has-text('Notify Me')")
-        if notify_btn.count() > 0 or "Notify Me" in body_text:
-            in_stock = False
-        elif "Currently Out of Stock" in body_text or "Sold Out" in body_text:
-            in_stock = False
-
-        # 6. EMI Offers (Dynamic rate + bank + discount parsing)
+        # 6. EMI Offers
         if "EMI offers" in body_text:
             emi_section = body_text.split("EMI offers", 1)[1]
             for stop in ["Instant loan", "Apply for Card", "Exchange offer", "Specifications", "Ratings"]:
@@ -197,7 +212,7 @@ def scrape_flipkart(page, url):
                 clean_bank = bank.replace("Apply", "").strip()
                 offers.append(f"EMI: {clean_off} on {clean_bank} ({clean_rate})")
 
-        # 7. Standard Bank Card Offers
+        # 7. Standard Bank Offers
         if "Bank offers" in body_text:
             bank_section = body_text.split("Bank offers", 1)[1]
             for stop in ["EMI offers", "Instant loan", "Apply for Card", "Exchange offer", "Specifications"]:
@@ -334,7 +349,6 @@ def scrape_item(page, url):
         return "Amazon", title, price, offers, in_stock, final_url
 
 def format_offers_block(offers):
-    """Picks top 1 bank offer and top 1 EMI offer to keep alerts concise."""
     if not offers:
         return ""
     
@@ -374,7 +388,9 @@ def get_incoming_command():
         with open(event_path, "r") as f:
             data = json.load(f)
             client_payload = data.get("client_payload", {})
-            return str(client_payload.get("chat_id", "")), client_payload.get("text", "")
+            chat_id = str(client_payload.get("chat_id", "")).strip()
+            text = client_payload.get("text", "")
+            return chat_id, text
     except Exception:
         return None, None
 
@@ -384,6 +400,9 @@ def process_command(page, products):
 
     if not text:
         return products, False, False
+
+    # Send replies directly back to whoever issued this command
+    reply_target = sender_id if sender_id else DEFAULT_CHAT_ID
 
     parts = text.strip().split()
     if not parts:
@@ -395,10 +414,10 @@ def process_command(page, products):
         try:
             target_p = float(parts[2])
         except ValueError:
-            send_telegram("❌ Target price must be a number. Example:\n`/add https://... 1500`")
+            send_telegram("❌ Target price must be a number. Example:\n`/add https://... 1500`", reply_target)
             return products, False, True
 
-        send_telegram("🔍 Resolving link, checking stock & bank offers...")
+        send_telegram("🔍 Resolving link, checking stock & bank offers...", reply_target)
         platform, title, price, offers, in_stock, resolved_url = scrape_item(page, raw_url)
 
         new_item = {
@@ -432,13 +451,14 @@ def process_command(page, products):
             f"💰 *Price:* {price_str} (Target: ₹{target_p:,.0f})\n"
             f"🏬 *Store:* {platform}"
             f"{offers_msg}"
-            f"{buy_advice}"
+            f"{buy_advice}",
+            reply_target
         )
         return products, True, True
 
     elif cmd == "/list":
         if not products:
-            send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`")
+            send_telegram("📋 *Your watchlist is empty.*\nAdd an item using:\n`/add <url> <target_price>`", reply_target)
         else:
             lines = ["📋 *Watchlist Overview:*"]
             for i, p in enumerate(products, 1):
@@ -452,15 +472,15 @@ def process_command(page, products):
                     f"   • [Open Link]({p['url']})"
                 )
             lines.append("\n_Send `/status` for live prices & best card deals._")
-            send_telegram("\n\n".join(lines))
+            send_telegram("\n\n".join(lines), reply_target)
         return products, False, True
 
     elif cmd in ["/status", "/update", "/check"]:
         if not products:
-            send_telegram("📋 Watchlist is empty. Add a product first using `/add`.")
+            send_telegram("📋 Watchlist is empty. Add a product first using `/add`.", reply_target)
             return products, False, True
 
-        send_telegram("🔄 *Checking live prices & best offers...*")
+        send_telegram("🔄 *Checking live prices & best offers...*", reply_target)
         lines = [f"📊 *Watchlist Status ({len(products)} items):*\n"]
         db_modified = False
 
@@ -496,7 +516,7 @@ def process_command(page, products):
             )
             lines.append(entry)
 
-        send_telegram("\n\n".join(lines))
+        send_telegram("\n\n".join(lines), reply_target)
         return products, db_modified, True
 
     elif cmd == "/remove" and len(parts) >= 2:
@@ -516,12 +536,12 @@ def process_command(page, products):
                 for idx, p in enumerate(products, 1):
                     p["id"] = idx
                 safe_title = escape_markdown(removed['title'])
-                send_telegram(f"🗑 Removed *{safe_title}*.")
+                send_telegram(f"🗑 Removed *{safe_title}*.", reply_target)
                 return products, True, True
             else:
-                send_telegram(f"❌ Item number {target_num} not found. Check `/list`.")
+                send_telegram(f"❌ Item number {target_num} not found. Check `/list`.", reply_target)
         except ValueError:
-            send_telegram("❌ Please provide a valid number. Example: `/remove 1`")
+            send_telegram("❌ Please provide a valid number. Example: `/remove 1`", reply_target)
         return products, False, True
 
     elif cmd in ["/help", "/start"]:
@@ -531,7 +551,8 @@ def process_command(page, products):
             "• `/status` - Live check prices + top offers\n"
             "• `/list` - View tracked items\n"
             "• `/remove <num>` - Delete an item\n\n"
-            "_Automated checks run every 4 hours._"
+            "_Automated checks run every 4 hours._",
+            reply_target
         )
         return products, False, True
 
@@ -558,7 +579,7 @@ def check_routine_price_drops(page, products):
                 f"🔥 *BACK IN STOCK ALERT!*\n\n"
                 f"*{escape_markdown(title[:55])}*\n\n"
                 f"• Current Price: *₹{current_price:,.0f}*\n"
-                f"• Target Price: ₹{target:,.0f}\n"
+                f"• Target Price: ₹{target:,.0f}\n\n"
                 f"Item is now available!"
                 f"{offers_msg}\n\n"
                 f"[Buy Now on {platform}]({item['url']})"
@@ -571,8 +592,7 @@ def check_routine_price_drops(page, products):
                 f"🎯 *TARGET PRICE REACHED!*\n\n"
                 f"*{escape_markdown(title[:55])}*\n\n"
                 f"• Current Price: *₹{current_price:,.0f}*\n"
-                f"• Target Price: ₹{target:,.0f}\n"
-                f"• Previous Price: ₹{prev_price:,.0f}\n\n"
+                f"• Target Price: ₹{target:,.0f}\n\n"
                 f"🟢 *BELOW TARGET*: Ready to buy!"
                 f"{offers_msg}\n\n"
                 f"[Buy Now on {platform}]({item['url']})"
