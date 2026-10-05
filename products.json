@@ -52,5 +52,14 @@
     "last_price": 22999.0,
     "target_price": 2199.0,
     "in_stock": true
+  },
+  {
+    "id": 7,
+    "url": "https://amzn.in/d/0hj35bew",
+    "platform": "Amazon",
+    "title": "OnePlus Watch 2R with Wear OS 4 by Google,Snapdragon W5",
+    "last_price": 9999.0,
+    "target_price": 9000.0,
+    "in_stock": true
   }
 ]
