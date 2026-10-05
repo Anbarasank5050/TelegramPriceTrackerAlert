@@ -61,5 +61,14 @@
     "last_price": 9999.0,
     "target_price": 9000.0,
     "in_stock": true
+  },
+  {
+    "id": 8,
+    "url": "https://dl.flipkart.com/s/dkuovCuuuN",
+    "platform": "Flipkart",
+    "title": "Lenovo IdeaPad Intel Core i5 13th Gen 13420H - (16 GB/5",
+    "last_price": 0.0,
+    "target_price": 75000.0,
+    "in_stock": true
   }
 ]
