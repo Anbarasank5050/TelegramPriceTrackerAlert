@@ -42,7 +42,7 @@
     "title": "Prestige 2200 W Infrared Cooktop Touch Panel, Jog Dial (Black, PI",
     "last_price": 3850.0,
     "target_price": 3300.0,
-    "in_stock": true
+    "in_stock": false
   },
   {
     "id": 6,
@@ -58,7 +58,7 @@
     "url": "https://amzn.in/d/0hj35bew",
     "platform": "Amazon",
     "title": "OnePlus Watch 2R with Wear OS 4 by Google,Snapdragon W5",
-    "last_price": 9999.0,
+    "last_price": 9499.0,
     "target_price": 9000.0,
     "in_stock": true
   },
