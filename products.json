@@ -79,5 +79,14 @@
     "last_price": 4499.0,
     "target_price": 4000.0,
     "in_stock": true
+  },
+  {
+    "id": 10,
+    "url": "https://amzn.in/d/0d8TyOJ6",
+    "platform": "Amazon",
+    "title": "Product summary presents key product information \nKeybo",
+    "last_price": 27999.0,
+    "target_price": 25000.0,
+    "in_stock": true
   }
 ]
