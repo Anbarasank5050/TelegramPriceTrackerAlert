@@ -70,5 +70,14 @@
     "last_price": 79999.0,
     "target_price": 75000.0,
     "in_stock": true
+  },
+  {
+    "id": 9,
+    "url": "https://amzn.in/d/08SNAImJ",
+    "platform": "Amazon",
+    "title": "Amazon Product",
+    "last_price": 4499.0,
+    "target_price": 4000.0,
+    "in_stock": true
   }
 ]
