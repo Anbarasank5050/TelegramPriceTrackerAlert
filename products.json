@@ -28,15 +28,6 @@
   },
   {
     "id": 4,
-    "url": "https://www.flipkart.com/exide-star-star12v1375-42-months-warranty-pure-sine-wave-inverter/p/itm17a8fc48310b4?pid=INVHBRZF87RTFPGD&otracker=wishlist&fm=organic&iid=3379c19e-59e2-4a1a-8fc1-33c2f759d0b9.INVHBRZF87RTFPGD.PRODUCTSUMMARY&ppt=None&ppn=None&ssid=ssymjqmm4w0000001791139226820",
-    "platform": "Flipkart",
-    "title": "EXIDE STAR STAR12V1375 with 42 Months Warranty Pure Sine Wave Inv",
-    "last_price": 7957.0,
-    "target_price": 7500.0,
-    "in_stock": true
-  },
-  {
-    "id": 5,
     "url": "https://www.flipkart.com/prestige-2200-w-infrared-cooktop-touch-panel-jog-dial/p/itm753af5512bac3?pid=ICTGYS6FYZM8WVXZ&lid=LSTICTGYS6FYZM8WVXZX7CGUJ&marketplace=FLIPKART&q=infrared+cooktop&store=j9e%2Fm38%2F575&srno=s_1_10&otracker=AS_QueryStore_OrganicAutoSuggest_1_8_na_na_na&otracker1=AS_QueryStore_OrganicAutoSuggest_1_8_na_na_na&fm=search-autosuggest&iid=16860d68-8b74-4ee9-8084-adc3a8606457.ICTGYS6FYZM8WVXZ.SEARCH&ppt=sp&ppn=sp&ssid=mamgpw9vf40000001791139422260&qH=b33d29a44e877271&ov_redirect=true&ov_redirect=true",
     "platform": "Flipkart",
     "title": "Prestige 2200 W Infrared Cooktop Touch Panel, Jog Dial (Black, PI",
@@ -45,7 +36,7 @@
     "in_stock": true
   },
   {
-    "id": 6,
+    "id": 5,
     "url": "https://www.flipkart.com/vivo-t5-lite-44w-5g-twilight-shadow-128-gb/p/itm5420c578ec2df?pid=MOBHNDTDY4HFGV2T&otracker=wishlist&lid=LSTMOBHNDTDY4HFGV2TLKUCDQ&fm=organic&iid=e1830895-c954-44e2-a2e4-6a444ef515ee.MOBHNDTDY4HFGV2T.PRODUCTSUMMARY&ppt=None&ppn=None&ssid=ehykuhoer40000001791101722891",
     "platform": "Flipkart",
     "title": "vivo T5 Lite 44W 5G (Twilight Shadow, 128 GB) (6 GB RAM)",
@@ -54,7 +45,7 @@
     "in_stock": true
   },
   {
-    "id": 7,
+    "id": 6,
     "url": "https://amzn.in/d/0hj35bew",
     "platform": "Amazon",
     "title": "OnePlus Watch 2R with Wear OS 4 by Google,Snapdragon W5",
@@ -63,7 +54,7 @@
     "in_stock": true
   },
   {
-    "id": 8,
+    "id": 7,
     "url": "https://dl.flipkart.com/s/dkuovCuuuN",
     "platform": "Flipkart",
     "title": "Lenovo IdeaPad Intel Core i5 13th Gen 13420H - (16 GB/5",
@@ -72,7 +63,7 @@
     "in_stock": true
   },
   {
-    "id": 9,
+    "id": 8,
     "url": "https://amzn.in/d/08SNAImJ",
     "platform": "Amazon",
     "title": "Amazon Product",
@@ -81,7 +72,7 @@
     "in_stock": true
   },
   {
-    "id": 10,
+    "id": 9,
     "url": "https://amzn.in/d/0d8TyOJ6",
     "platform": "Amazon",
     "title": "Product summary presents key product information \nKeybo",
@@ -90,7 +81,7 @@
     "in_stock": true
   },
   {
-    "id": 11,
+    "id": 10,
     "url": "https://amzn.in/d/00UQk5jt",
     "platform": "Amazon",
     "title": "Lumio Arc 5 Portable Home Projector | Official Google T",
