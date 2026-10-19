@@ -46,15 +46,6 @@
   },
   {
     "id": 6,
-    "url": "https://amzn.in/d/0hj35bew",
-    "platform": "Amazon",
-    "title": "OnePlus Watch 2R with Wear OS 4 by Google,Snapdragon W5",
-    "last_price": 11999.0,
-    "target_price": 9000.0,
-    "in_stock": true
-  },
-  {
-    "id": 7,
     "url": "https://dl.flipkart.com/s/dkuovCuuuN",
     "platform": "Flipkart",
     "title": "Lenovo IdeaPad Intel Core i5 13th Gen 13420H - (16 GB/5",
@@ -63,7 +54,7 @@
     "in_stock": true
   },
   {
-    "id": 8,
+    "id": 7,
     "url": "https://amzn.in/d/08SNAImJ",
     "platform": "Amazon",
     "title": "Amazon Product",
@@ -72,7 +63,7 @@
     "in_stock": true
   },
   {
-    "id": 9,
+    "id": 8,
     "url": "https://amzn.in/d/0d8TyOJ6",
     "platform": "Amazon",
     "title": "Product summary presents key product information \nKeybo",
@@ -81,7 +72,7 @@
     "in_stock": true
   },
   {
-    "id": 10,
+    "id": 9,
     "url": "https://amzn.in/d/00UQk5jt",
     "platform": "Amazon",
     "title": "Lumio Arc 5 Portable Home Projector | Official Google T",
