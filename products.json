@@ -15,7 +15,7 @@
     "title": "IQOO Z11 lite 5G (Midnight Blue, 128 GB) (6 GB RAM)",
     "last_price": 38499.0,
     "target_price": 21999.0,
-    "in_stock": true
+    "in_stock": false
   },
   {
     "id": 3,
@@ -40,7 +40,7 @@
     "url": "https://amzn.in/d/08SNAImJ",
     "platform": "Amazon",
     "title": "Amazon Product",
-    "last_price": 4499.0,
+    "last_price": 5499.0,
     "target_price": 4000.0,
     "in_stock": true
   },
