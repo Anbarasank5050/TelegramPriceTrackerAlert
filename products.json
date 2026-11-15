@@ -28,15 +28,6 @@
   },
   {
     "id": 4,
-    "url": "https://amzn.in/d/08SNAImJ",
-    "platform": "Amazon",
-    "title": "Amazon Product",
-    "last_price": 5499.0,
-    "target_price": 4000.0,
-    "in_stock": true
-  },
-  {
-    "id": 5,
     "url": "https://amzn.in/d/0d8TyOJ6",
     "platform": "Amazon",
     "title": "Product summary presents key product information \nKeybo",
@@ -45,7 +36,7 @@
     "in_stock": true
   },
   {
-    "id": 6,
+    "id": 5,
     "url": "https://amzn.in/d/00UQk5jt",
     "platform": "Amazon",
     "title": "Lumio Arc 5 Portable Home Projector | Official Google T",
