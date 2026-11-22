@@ -43,5 +43,14 @@
     "last_price": 19999.0,
     "target_price": 11000.0,
     "in_stock": false
+  },
+  {
+    "id": 6,
+    "url": "https://amzn.in/d/0gb4FQnt",
+    "platform": "Amazon",
+    "title": "OnePlus Watch 2 with Wear OS 4,Snapdragon W5 Chipset,Up",
+    "last_price": 1905.0,
+    "target_price": 15000.0,
+    "in_stock": true
   }
 ]
