@@ -22,7 +22,7 @@
     "url": "https://amzn.in/d/0d8TyOJ6",
     "platform": "Amazon",
     "title": "Product summary presents key product information \nKeybo",
-    "last_price": 32995.0,
+    "last_price": 32999.0,
     "target_price": 25000.0,
     "in_stock": true
   },
@@ -42,7 +42,7 @@
     "title": "OnePlus Watch 2R with Wear OS 4 by Google,Snapdragon W5",
     "last_price": 19999.0,
     "target_price": 11000.0,
-    "in_stock": false
+    "in_stock": true
   },
   {
     "id": 6,
