@@ -9,7 +9,7 @@ A Python price-monitoring bot for Amazon India and Flipkart. It checks tracked p
 3. Changed watchlist state is saved to `products.json`; the workflow commits the file when it changes.
 4. Telegram messages are sent using the configured bot token and default chat ID.
 
-The workflow and its cron schedule are intentionally unchanged by this project update. The Cloudflare Worker is an external command bridge and is not included in this repository.
+The scheduled checks run at 08:05, 12:05, 16:05, and 20:05 IST. Manual and Telegram-triggered runs remain available. The Cloudflare Worker is an external command bridge and is not included in this repository.
 
 ## Telegram commands
 
@@ -40,7 +40,9 @@ TELEGRAM_CHAT_ID=your-chat-id
 
 The application loads simple `KEY=VALUE` entries from `.env` using Python's standard library; no dotenv package is needed. The `.env` file is ignored by Git; never commit it or paste its contents into logs or chat. Values already set in the process environment take precedence. GitHub Actions continues to use its repository secrets and does not need a `.env` file.
 
-GitHub Actions caches pip downloads and the Playwright browser between runs. The first run still downloads them; on later runs the browser download is skipped when the version-matched cache is restored. System browser libraries are installed on every fresh runner so Chromium remains reliable. The cron schedule is unchanged.
+GitHub Actions caches pip downloads and the Playwright browser between runs. The first run still downloads them; on later runs the browser download is skipped when the version-matched cache is restored. The workflow checks Chromium's shared-library dependencies and installs them only if missing.
+
+Product scraping waits for page elements instead of sleeping for a fixed delay. Amazon short links are saved as canonical product links after a successful resolution, avoiding repeat redirect requests on later checks.
 
 The Worker also needs the GitHub permissions and credentials required to dispatch the `telegram_trigger` event. Keep those credentials in the Worker's secret store; do not commit them to this repository.
 

@@ -11,9 +11,13 @@ def check_routine_price_drops(page, products):
     alerts_triggered = 0
 
     for item in products:
-        platform, title, current_price, offers, in_stock, _ = scrape_item(
-            page, item["url"]
+        platform, title, current_price, offers, in_stock, resolved_url = (
+            scrape_item(page, item["url"])
         )
+        if resolved_url != item["url"]:
+            item["url"] = resolved_url
+            modified = True
+
         if current_price <= 0:
             continue
 

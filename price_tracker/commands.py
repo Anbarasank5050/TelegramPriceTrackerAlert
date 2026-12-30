@@ -128,12 +128,16 @@ def process_command(page, products):
         db_modified = False
 
         for index, item in enumerate(products, 1):
-            platform, title, current_price, offers, in_stock, _ = scrape_item(
-                page, item["url"]
+            platform, title, current_price, offers, in_stock, resolved_url = (
+                scrape_item(page, item["url"])
             )
             previous_price = item.get("last_price", 0.0)
             target_price = item.get("target_price", 0.0)
             clean_title = escape_markdown(title[:45])
+
+            if resolved_url != item["url"]:
+                item["url"] = resolved_url
+                db_modified = True
 
             if current_price > 0 and current_price != previous_price:
                 item["last_price"] = current_price
@@ -214,7 +218,7 @@ def process_command(page, products):
             "• `/status` - Live check prices + top offers\n"
             "• `/list` - View tracked items\n"
             "• `/remove <num>` - Delete an item\n\n"
-            "_Automated checks run every 4 hours._",
+            "_Scheduled checks: 08:05, 12:05, 16:05, and 20:05 IST._",
             reply_target,
         )
         return products, False, True

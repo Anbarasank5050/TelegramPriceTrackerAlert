@@ -2,6 +2,8 @@
 
 import re
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 from price_tracker.common import (
     clean_and_deduplicate_offers,
     clean_flipkart_url,
@@ -9,6 +11,30 @@ from price_tracker.common import (
     extract_asin,
     resolve_url,
 )
+
+
+def _wait_for_any_selector(page, selectors, timeout_ms):
+    """Wait briefly for any candidate selector without delaying failed pages."""
+    try:
+        page.locator(", ".join(selectors)).first.wait_for(
+            state="attached",
+            timeout=timeout_ms,
+        )
+    except PlaywrightTimeoutError:
+        pass
+
+
+def _amazon_product_url(url):
+    """Canonicalize Amazon URLs and resolve short links only when necessary."""
+    asin = extract_asin(url)
+    resolved_url = url if asin else resolve_url(url)
+    asin = asin or extract_asin(resolved_url)
+    target_url = (
+        f"https://www.amazon.in/dp/{asin}"
+        if asin
+        else (resolved_url.split("?")[0] if "?" in resolved_url else resolved_url)
+    )
+    return target_url
 
 
 def scrape_flipkart(page, url):
@@ -22,7 +48,18 @@ def scrape_flipkart(page, url):
 
     try:
         page.goto(clean_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(2500)
+        title_selectors = ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]
+        price_selectors = [
+            "div.Nx9bqj.CxhGGd",
+            "div.Nx9bqj",
+            "div._30jeq3._16Jk6d",
+            "div._30jeq3",
+            "div.hl05eU div.Nx9bqj",
+            "div.CxhGGd",
+            "div._25b18c div.Nx9bqj",
+            "div._25b18c div._30jeq3",
+        ]
+        _wait_for_any_selector(page, title_selectors + price_selectors, 2000)
 
         # Close the login prompt if it blocks the product page.
         for close_selector in [
@@ -39,9 +76,9 @@ def scrape_flipkart(page, url):
 
         # A small scroll can hydrate price and offer details on Flipkart.
         page.mouse.wheel(0, 450)
-        page.wait_for_timeout(2000)
+        _wait_for_any_selector(page, price_selectors, 1000)
 
-        for title_selector in ["h1.VU-ZEz", "span.B_NuCI", "h1._6EBuvT", "h1"]:
+        for title_selector in title_selectors:
             element = page.locator(title_selector).first
             if element.count() > 0 and element.inner_text().strip():
                 title = element.inner_text().strip()
@@ -59,16 +96,6 @@ def scrape_flipkart(page, url):
         ):
             in_stock = False
 
-        price_selectors = [
-            "div.Nx9bqj.CxhGGd",
-            "div.Nx9bqj",
-            "div._30jeq3._16Jk6d",
-            "div._30jeq3",
-            "div.hl05eU div.Nx9bqj",
-            "div.CxhGGd",
-            "div._25b18c div.Nx9bqj",
-            "div._25b18c div._30jeq3",
-        ]
         for price_selector in price_selectors:
             element = page.locator(price_selector).first
             if element.count() > 0:
@@ -124,13 +151,7 @@ def scrape_amazon(page, url):
     offers = []
     in_stock = True
 
-    resolved_url = resolve_url(url)
-    asin = extract_asin(resolved_url)
-    target_url = (
-        f"https://www.amazon.in/dp/{asin}"
-        if asin
-        else (resolved_url.split("?")[0] if "?" in resolved_url else resolved_url)
-    )
+    target_url = _amazon_product_url(url)
 
     try:
         page.set_extra_http_headers({
@@ -161,7 +182,19 @@ def scrape_amazon(page, url):
         ])
 
         page.goto(target_url, wait_until="domcontentloaded", timeout=50000)
-        page.wait_for_timeout(3500)
+        price_selectors = [
+            ".priceToPay span.a-offscreen",
+            "#corePriceDisplay_desktop_feature_div .priceToPay span.a-offscreen",
+            ".apexPriceToPay span.a-offscreen",
+            "#corePrice_desktop .priceToPay span.a-offscreen",
+            "#corePriceDisplay_mobile_feature_div .a-price .a-offscreen",
+            "#corePrice_mobile .a-price .a-offscreen",
+            "#corePriceDisplay_desktop_feature_div .a-price-whole",
+            ".a-price-whole",
+            "#priceblock_ourprice",
+            "#priceblock_dealprice",
+        ]
+        _wait_for_any_selector(page, price_selectors, 2500)
         html = page.content()
 
         # Retry the mobile product page if Amazon returns a robot-check page.
@@ -174,7 +207,7 @@ def scrape_amazon(page, url):
                 f"https://www.amazon.in/gp/aw/d/{asin}" if asin else target_url
             )
             page.goto(mobile_url, wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(3000)
+            _wait_for_any_selector(page, price_selectors, 2500)
             html = page.content()
 
         for title_selector in ["#productTitle", "#title span", "h1#title", "#title", "h1"]:
@@ -193,18 +226,6 @@ def scrape_amazon(page, url):
         ):
             in_stock = False
 
-        price_selectors = [
-            ".priceToPay span.a-offscreen",
-            "#corePriceDisplay_desktop_feature_div .priceToPay span.a-offscreen",
-            ".apexPriceToPay span.a-offscreen",
-            "#corePrice_desktop .priceToPay span.a-offscreen",
-            "#corePriceDisplay_mobile_feature_div .a-price .a-offscreen",
-            "#corePrice_mobile .a-price .a-offscreen",
-            "#corePriceDisplay_desktop_feature_div .a-price-whole",
-            ".a-price-whole",
-            "#priceblock_ourprice",
-            "#priceblock_dealprice",
-        ]
         for price_selector in price_selectors:
             element = page.locator(price_selector).first
             if element.count() > 0:

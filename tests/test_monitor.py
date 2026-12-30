@@ -10,7 +10,7 @@ class RoutineCheckTests(unittest.TestCase):
     def setUp(self):
         self.products = [{
             "id": 1,
-            "url": "https://www.amazon.in/dp/B012345678",
+            "url": "https://amzn.in/d/short",
             "platform": "Amazon",
             "title": "Test product",
             "last_price": 100.0,
@@ -29,7 +29,7 @@ class RoutineCheckTests(unittest.TestCase):
             100.0,
             [],
             False,
-            self.products[0]["url"],
+            "https://www.amazon.in/dp/B012345678",
         )
 
         products, modified = check_routine_price_drops(None, self.products)
@@ -37,6 +37,10 @@ class RoutineCheckTests(unittest.TestCase):
         self.assertTrue(modified)
         self.assertFalse(products[0]["in_stock"])
         self.assertEqual(products[0]["last_price"], 100.0)
+        self.assertEqual(
+            products[0]["url"],
+            "https://www.amazon.in/dp/B012345678",
+        )
 
 
 if __name__ == "__main__":

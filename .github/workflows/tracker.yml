@@ -4,9 +4,8 @@ on:
   repository_dispatch:
     types: [telegram_trigger]
   schedule:
-    # 10:00 PM IST (16:30 UTC)
-    - cron: '35 2,6,10,14,18,22 * * *'
-    # Regular 4-hour schedule starting 12:05 AM IST (18:35 UTC)
+    # IST (UTC+05:30): 08:05, 12:05, 16:05, and 20:05.
+    - cron: '35 2,6,10,14 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -47,12 +46,20 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
 
-      - name: Install Playwright system dependencies
-        run: python -m playwright install-deps chromium
-
       - name: Install Playwright browser
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: python -m playwright install chromium
+
+      - name: Install missing Playwright system dependencies
+        run: |
+          browser_binary=$(find "$HOME/.cache/ms-playwright" -type f \( \
+            -name chrome -o -name headless_shell -o -name chrome-headless-shell \
+          \) -print -quit)
+          if [ -z "$browser_binary" ] || ldd "$browser_binary" 2>&1 | grep -q "not found"; then
+            python -m playwright install-deps chromium
+          else
+            echo "Chromium shared-library dependencies are already available."
+          fi
 
       - name: Run tracker script
         env:
