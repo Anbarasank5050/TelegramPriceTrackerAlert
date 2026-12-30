@@ -38,7 +38,9 @@ TELEGRAM_BOT_TOKEN=your-bot-token
 TELEGRAM_CHAT_ID=your-chat-id
 ```
 
-The application loads `.env` automatically through `python-dotenv`. The `.env` file is ignored by Git; never commit it or paste its contents into logs or chat. Values already set in the process environment take precedence. GitHub Actions continues to use its repository secrets and does not need a `.env` file.
+The application loads simple `KEY=VALUE` entries from `.env` using Python's standard library; no dotenv package is needed. The `.env` file is ignored by Git; never commit it or paste its contents into logs or chat. Values already set in the process environment take precedence. GitHub Actions continues to use its repository secrets and does not need a `.env` file.
+
+GitHub Actions caches pip downloads and the Playwright browser between runs. The first run still downloads them; on later runs the browser download is skipped when the version-matched cache is restored. System browser libraries are installed on every fresh runner so Chromium remains reliable. The cron schedule is unchanged.
 
 The Worker also needs the GitHub permissions and credentials required to dispatch the `telegram_trigger` event. Keep those credentials in the Worker's secret store; do not commit them to this repository.
 
@@ -81,7 +83,7 @@ Tests currently cover helper parsing/formatting, store routing, JSON persistence
 │   ├── storage.py                 # JSON watchlist persistence
 │   └── telegram.py                # Telegram API and event payload handling
 ├── products.json                  # Persistent watchlist
-├── requirements.txt               # Runtime dependencies
+├── requirements.txt               # Runtime dependencies (Playwright and requests)
 ├── tests/
 │   ├── test_commands.py           # Offline command-handler tests
 │   ├── test_helpers.py            # Offline parsing and formatting tests
